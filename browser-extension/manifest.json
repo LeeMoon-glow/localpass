@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "LocalPass AutoFill",
+  "version": "1.0.0",
+  "description": "Securely auto-fill passwords from your LocalPass desktop app.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:4848/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content_script.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["webauthn_inject.js"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "action": {
+    "default_title": "LocalPass",
+    "default_popup": "popup.html"
+  }
+}
