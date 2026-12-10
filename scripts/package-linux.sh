@@ -50,7 +50,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
       go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
       cd /src
       wails build -platform linux/amd64 -tags webkit2_40 -clean
-      BIN=$(ls build/bin/localPass* 2>/dev/null | grep -v "\.app" | head -1)
+      BIN=$(find build/bin -maxdepth 1 -type f -name 'localPass*' | head -1)
       test -n "$BIN"
       PKG=/tmp/pkg
       rm -rf $PKG
@@ -88,7 +88,9 @@ CTRL
 else
   echo "==> 本机构建（需要 libgtk-3-dev libwebkit2gtk-4.0-dev nodejs go wails dpkg-deb）"
   wails build -platform linux/amd64 -tags webkit2_40 -clean
-  BIN="$(ls build/bin/localPass* 2>/dev/null | grep -v '\.app$' | head -1)"
+  # 用 find 而不是 ls：ls 找不到匹配时返回非 0，配合 set -e 会让脚本「无声退出」，
+  # 只剩一句 exit code 1，很难查。
+  BIN="$(find build/bin -maxdepth 1 -type f -name 'localPass*' | head -1)"
   if [[ -z "${BIN}" ]]; then
     echo "没找到 Linux 产物" >&2
     exit 1

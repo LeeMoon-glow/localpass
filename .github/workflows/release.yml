@@ -53,6 +53,12 @@ jobs:
     name: macOS dmg（universal）
     needs: [guard, test]
     runs-on: macos-14
+    # 本仓库当前账号跑 macOS runner 会被直接取消，annotation 是
+    # `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。
+    # 所以这里不阻断发版：拿不到 dmg 时 Release 照发，dmg 用本地
+    # `./scripts/package-macos.sh` 出包后手动上传（见 docs/PACKAGING.md）。
+    # 账号开通 macOS runner 后把这行删掉即可恢复强制。
+    continue-on-error: true
     timeout-minutes: 45
     env:
       # 可选：签名 + 公证。三个 APPLE_* 与证书都留空时脚本自动出 adhoc 包。
@@ -159,7 +165,9 @@ jobs:
 
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
+            # GITHUB_PATH 只对后续 step 生效，本步还要用 makensis 校验，所以同时改 $env:Path
             "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
           }
           makensis -VERSION
 
@@ -198,13 +206,15 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/wails" version
 
-      # wails 强制 CGO_ENABLED=1（会编 runtime/cgo），必须有 gcc；
-      # 但没有链接 GTK/WebKit，编译期不需要任何 -dev 包，运行期依赖由 deb 的 Depends 声明。
-      - name: 安装 C 编译器
+      # wails 强制 CGO_ENABLED=1，且 Linux 上 pkg/assetserver/webview 是 cgo，
+      # 所以 gcc + gtk3/webkit2gtk 的 -dev 包 + pkg-config 都得有（第一条 PR 就是漏了 -dev 挂的）。
+      - name: 安装编译依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev
           gcc --version | head -1
+          pkg-config --modversion gtk+-3.0 webkit2gtk-4.0
 
       - name: 打包 deb
         run: ./scripts/package-linux.sh --no-docker
@@ -248,19 +258,30 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          cat > RELEASE_NOTES.md <<EOF
-          ### 下载
-
-          | 平台 | 文件 |
-          | --- | --- |
-          | macOS（Intel + Apple Silicon 通用） | \`LocalPass-${VERSION}-universal.dmg\` |
-          | Windows 10/11 x64 | \`LocalPass-${VERSION}-windows-amd64-setup.exe\` |
-          | Linux x86_64（Debian / Ubuntu） | \`localpass_${VERSION}_amd64.deb\` |
-          | 浏览器扩展（Chrome / Edge） | \`LocalPass-Extension-${VERSION}.zip\` |
-
-          校验和见 \`SHA256SUMS\`。
-
-          EOF
+          # 下载表按实际拿到的资产生成：某个平台缺失（比如 macOS runner 不可用）时，
+          # 不要在说明里写一个不存在的文件名。
+          row() {
+            if [ -f "release/$2" ]; then
+              echo "| $1 | \`$2\` |"
+            fi
+          }
+          {
+            echo "### 下载"
+            echo
+            echo "| 平台 | 文件 |"
+            echo "| --- | --- |"
+            row "macOS（Intel + Apple Silicon 通用）" "LocalPass-${VERSION}-universal.dmg"
+            row "Windows 10/11 x64" "LocalPass-${VERSION}-windows-amd64-setup.exe"
+            row "Linux x86_64（Debian / Ubuntu）" "localpass_${VERSION}_amd64.deb"
+            row "浏览器扩展（Chrome / Edge）" "LocalPass-Extension-${VERSION}.zip"
+            echo
+            echo "校验和见 \`SHA256SUMS\`。"
+            if [ ! -f "release/LocalPass-${VERSION}-universal.dmg" ]; then
+              echo
+              echo "> 本次没有 macOS 资产（CI 的 macOS runner 不可用），dmg 需本地 \`./scripts/package-macos.sh\` 出包后手动上传。"
+            fi
+            echo
+          } > RELEASE_NOTES.md
           python3 - "${VERSION}" >> RELEASE_NOTES.md <<'PY'
           import pathlib, sys
 

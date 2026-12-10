@@ -65,10 +65,15 @@ WebKitGTK 版本敏感（Ubuntu 22.04 = 4.0，24.04 = 4.1），所以默认走�
 
 产出 `.deb` 的运行时依赖是 `libgtk-3-0` + `libwebkit2gtk-4.0-37`；编译时用 `-tags webkit2_40`。
 
-编译期**不需要** GTK/WebKit 的 `-dev` 包（wails v2 走 purego，运行期才 `dlopen` 那些 .so），
-但**需要 C 编译器**：`wails build` 强制 `CGO_ENABLED=1`，`runtime/cgo` 一定会进构建，
-缺了会报 `cgo: C compiler "gcc" not found`（哪怕 `go list -deps` 里一个 `CgoFiles` 都没有）。
-Linux 装 `build-essential`，Windows 装 mingw-w64，macOS 有 Xcode CLT 即可。
+编译期需要三样东西，少一个就红（第一版 CI 就栽在这）：
+
+| 依赖 | 为什么 |
+|---|---|
+| `build-essential`（gcc） | `wails build` 强制 `CGO_ENABLED=1`，哪怕没有 cgo 包也会编 `runtime/cgo` |
+| `libgtk-3-dev` / `libwebkit2gtk-4.0-dev` | `wails/v2/pkg/assetserver/webview` 在 Linux 上就是 cgo，`wails build` 带 `desktop,production` 标签时直接 `pkg-config --cflags gtk+-3.0 webkit2gtk-4.0` |
+| `pkg-config` | 上面那步的查找工具 |
+
+（单跑 `go build -tags webkit2_40` 不需要这些，因为文件集不同，容易误判——CI 里必须用 `wails build` 验证。）
 
 ## 发布（CI 全自动）
 
@@ -109,6 +114,18 @@ tag 推上去后 CI 会：
 
 4. `publish`：汇总全部产物 → 生成 `SHA256SUMS` → 从 `docs/CHANGELOG.md` 取对应小节当 Release 说明 → 建 Release 并挂上所有资产。
    打的是「一次性产物」，Release 创建后重跑 job 会覆盖同名资产。
+
+> **macOS 那格当前是「尽力而为」**：本账号的 `macos-14` job 会被立即取消，注解为
+> `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。
+> 所以该 job 带 `continue-on-error: true`，Release 照发，说明里的下载表按实际拿到的资产生成。
+> dmg 用本地 `./scripts/package-macos.sh` 出包后手动挂上去：
+>
+> ```bash
+> gh release upload v2.1.16 dist/LocalPass-2.1.16-universal.dmg --clobber
+> # 没有 gh 就在 Release 页面点 Attach binaries
+> ```
+>
+> 账号开通 macOS runner 之后，把 `release.yml` 里 macos job 的 `continue-on-error` 删掉即恢复强制。
 
 只想验证三平台链路、不想发版时：用 `workflow_dispatch` 手动跑 release（`publish` 会因 ref 不是 tag 自动跳过）。
 

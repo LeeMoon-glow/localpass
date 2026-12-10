@@ -11,12 +11,16 @@
 | `scripts/check-version.sh` | 版本号对账，可传 tag；README 里的版本过期只告警不阻断 |
 | `scripts/package-extension.sh` | 产物按版本命名，校验 zip 内 `manifest.json` 在顶层、图标与脚本齐全，打印 sha256 |
 
-同时修掉四个会让 CI 直接红的坑：
+同时修掉几个会让 CI 直接红的坑（都是真跑一轮 GitHub Actions 才暴露的）：
 
-- `wails build` 强制 `CGO_ENABLED=1`：即使 `go list -deps` 里一个 `CgoFiles` 都没有，`runtime/cgo` 也会进构建，**必须有 C 编译器**（Linux `build-essential`、Windows mingw-w64），否则报 `cgo: C compiler "gcc" not found`。反过来，编译期**不需要** GTK/WebKit 的 `-dev` 包，链出来的二进制只依赖 libc。
-- `//go:embed all:frontend/dist` 要求目录存在，干净克隆会直接编译失败 → 保留 `frontend/dist/.gitkeep` 白名单。
-- `.gitignore` 里的 `dist/` 没锚定，把 `frontend/dist` 一起忽略了 → 改成 `/dist/`。
+- **Linux 要有 gtk3 / webkit2gtk 的 `-dev` 包**：`wails build` 带 `desktop,production` 标签时，`wails/v2/pkg/assetserver/webview` 是 cgo，直接 `pkg-config --cflags gtk+-3.0 webkit2gtk-4.0`；只装 `build-essential` 会报 `Package gtk+-3.0 was not found in the pkg-config search path`。注意单跑 `go build -tags webkit2_40` 不会暴露它（文件集不同），必须用 `wails build` 验。
+- **gcc 也必须有**：wails 强制 `CGO_ENABLED=1`，即使依赖树里一个 cgo 包都没有，`runtime/cgo` 也会进构建。
+- **`//go:embed all:frontend/dist` 要求目录存在**：干净克隆会直接编译失败 → 保留 `frontend/dist/.gitkeep` 白名单。
+- **`.gitignore` 的 `dist/` 没锚定**：把 `frontend/dist` 一起忽略了 → 改成 `/dist/`。
+- **Windows 的 `makensis` 装完要在当步可用**：`GITHUB_PATH` 只对后续 step 生效，`choco install nsis` 之后还得改 `$env:Path`，否则同一步的 `makensis -VERSION` 直接「不是可识别的命令」。
 - `package-windows.ps1` 改用无 BOM 写 `wails.json`（Windows PowerShell 5.1 的 `Set-Content -Encoding utf8` 带 BOM，wails 用 Go 解析会失败）。
+
+macOS 那格目前跑不起来：本账号的 `macos-14` job 会被立即取消，注解是 `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。所以 macOS job 设了 `continue-on-error`，拿不到 dmg 时 Release 照发，dmg 用本地 `./scripts/package-macos.sh` 出包后手动上传；账号开通 macOS runner 后删掉那一行即恢复强制。下载表也是按实际拿到的资产生成，不会写出不存在的文件名。
 
 全仓过了一遍 `gofmt`，并在 CI 里设为阻塞检查。
 
