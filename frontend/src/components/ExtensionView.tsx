@@ -1,104 +1,214 @@
-import React, { useState, useEffect } from 'react';
-import { DetectBrowsers, ExportExtension } from '../../wailsjs/go/main/App';
-import './PasswordsView.css'; // Reuse some standard styles
+import { useEffect, useState } from 'react';
+import { DetectBrowsers, ExportExtension, GetExtensionTokenMasked, GetExtensionClientInfo, RotateExtensionToken, CopyExtensionToken } from '../../wailsjs/go/main/App';
+import { Icon } from './icons';
+import { Dialog, useToast } from './ui';
 
-const ExtensionView: React.FC = () => {
+type ClientInfo = { version: string; seenAt: number; current: string; outdated: boolean };
+
+export default function ExtensionView() {
+  const toast = useToast();
   const [browsers, setBrowsers] = useState<string[]>([]);
-  const [status, setStatus] = useState<string>('');
+  const [dest, setDest] = useState('');
   const [loading, setLoading] = useState(false);
+  const [token, setToken] = useState('');
+  const [rotateOpen, setRotateOpen] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [client, setClient] = useState<ClientInfo | null>(null);
 
   useEffect(() => {
-    DetectBrowsers().then(detected => {
-      setBrowsers(detected || []);
-    }).catch(console.error);
+    DetectBrowsers().then((b) => setBrowsers(b || [])).catch(() => {});
+    GetExtensionTokenMasked().then((t) => setToken(t || '')).catch(() => {});
+    GetExtensionClientInfo().then((c) => setClient(c as ClientInfo)).catch(() => {});
   }, []);
 
-  const handleExport = async () => {
-    setLoading(true);
-    setStatus('');
+  // 令牌完整值只在主进程里：这里只让后端写剪贴板，界面拿不到明文，
+  // 也就没法被截图或 devtools 翻出来抄走。
+  const copyToken = async () => {
+    if (!token) return;
+    setCopying(true);
     try {
-      const destDir = await ExportExtension();
-      setStatus(`✅ 成功提取插件至: ${destDir}`);
+      const ttl = await CopyExtensionToken();
+      const sec = Number(ttl) > 0 ? Number(ttl) : 60;
+      toast(`令牌已复制，${sec} 秒后自动清空剪贴板`, 'success');
     } catch (err) {
-      setStatus(`❌ 导出失败: ${String(err)}`);
+      toast('复制失败：' + String(err), 'error');
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  const rotateToken = async () => {
+    setRotating(true);
+    try {
+      const t = await RotateExtensionToken();
+      setToken(t || '');
+      setRotateOpen(false);
+      toast('已生成新令牌，旧令牌立即失效，请复制后到插件里更新', 'success');
+    } catch (err) {
+      toast('生成失败：' + String(err), 'error');
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const exportExt = async () => {
+    setLoading(true);
+    try {
+      const dir = await ExportExtension();
+      setDest(dir);
+      toast('插件已提取到下载目录', 'success');
+    } catch (err) {
+      toast('导出失败：' + String(err), 'error');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div style={{ padding: '2rem', maxWidth: '800px', margin: '0 auto', color: '#fff' }}>
-      <h2 style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-        🧩 浏览器插件安装
-      </h2>
-      
-      <div className="glass-panel" style={{ padding: '1.5rem', marginBottom: '2rem', background: 'rgba(255,255,255,0.05)' }}>
-        <h3 style={{ marginBottom: '1rem', color: '#10b981' }}>第一步：提取插件</h3>
-        <p style={{ marginBottom: '1rem', color: 'var(--text-secondary)' }}>
-          点击下方按钮，我们会将 LocalPass 浏览器扩展解压到您的 <strong>Downloads</strong> (下载) 文件夹中，并自动弹开该目录。
-        </p>
-        
-        {browsers.length > 0 && (
-          <div style={{ marginBottom: '1.5rem', padding: '0.8rem', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}>
-            <span style={{ color: 'var(--text-secondary)' }}>已检测到您的系统安装了以下浏览器：</span>
-            <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem' }}>
-              {browsers.map(b => (
-                <span key={b} style={{ background: 'rgba(16, 185, 129, 0.2)', color: '#10b981', padding: '0.2rem 0.6rem', borderRadius: '4px', fontSize: '0.85rem' }}>
-                  {b}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <button 
-          className="primary-btn" 
-          onClick={handleExport} 
-          disabled={loading}
-          style={{ padding: '0.8rem 1.5rem', fontSize: '1rem' }}
-        >
-          {loading ? '正在提取...' : '📥 一键提取并打开插件目录'}
-        </button>
-
-        {status && (
-          <div style={{ marginTop: '1rem', fontSize: '0.9rem', color: status.startsWith('✅') ? '#10b981' : '#ef4444' }}>
-            {status}
-          </div>
-        )}
-      </div>
-
-      <div className="glass-panel" style={{ padding: '1.5rem', background: 'rgba(255,255,255,0.05)' }}>
-        <h3 style={{ marginBottom: '1rem', color: '#10b981' }}>第二步：加载到浏览器</h3>
-        <p style={{ marginBottom: '1.5rem', color: 'var(--text-secondary)' }}>由于安全限制，未上架扩展商店的插件需要通过“开发者模式”手动加载。</p>
-        
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-          <div style={{ display: 'flex', gap: '1rem' }}>
-            <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.2)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontWeight: 'bold' }}>1</div>
-            <div>
-              <h4 style={{ marginBottom: '0.3rem' }}>打开扩展管理页面</h4>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>在基于 Chromium 的浏览器（如 Chrome 或 Edge）中，访问 <code style={{ background: 'rgba(0,0,0,0.3)', padding: '0.2rem 0.4rem', borderRadius: '4px' }}>chrome://extensions</code> 或通过菜单进入扩展程序。</p>
-            </div>
-          </div>
-          
-          <div style={{ display: 'flex', gap: '1rem' }}>
-            <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.2)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontWeight: 'bold' }}>2</div>
-            <div>
-              <h4 style={{ marginBottom: '0.3rem' }}>开启“开发者模式”</h4>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>在扩展页面右上角，找到并打开<strong>“开发者模式” (Developer mode)</strong> 开关。</p>
-            </div>
-          </div>
-          
-          <div style={{ display: 'flex', gap: '1rem' }}>
-            <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.2)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontWeight: 'bold' }}>3</div>
-            <div>
-              <h4 style={{ marginBottom: '0.3rem' }}>拖拽安装</h4>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>将刚刚弹出的名为 <code style={{ background: 'rgba(0,0,0,0.3)', padding: '0.2rem 0.4rem', borderRadius: '4px' }}>LocalPass-Extension</code> 的文件夹，直接拖入浏览器的扩展页面中即可完成安装。</p>
-            </div>
+    <div className="page">
+      <div className="page-inner">
+        <div className="page-head">
+          <div>
+            <h1>浏览器插件</h1>
+            <p className="page-desc">在浏览器中自动填充密码、保存新账号，并接管 Passkey。插件通过本机 127.0.0.1 与桌面端通信。</p>
           </div>
         </div>
+
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="key" size={15} /></div>
+            <div>
+              <h3>配对令牌</h3>
+              <p>插件读取凭据必须带这枚令牌。只监听本机端口挡不住同机程序和网页，令牌才是准入门槛。</p>
+            </div>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">令牌</span>
+            <span className="kv-value" style={{ fontFamily: 'var(--mono)', fontSize: 12, wordBreak: 'break-all' }}>
+              {token || '（生成中…）'}
+            </span>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">浏览器接入</span>
+            <span className="kv-value">
+              {!client || !client.version ? (
+                <span style={{ color: '#64748b' }}>尚未接入（在浏览器里打开一次插件弹窗即可）</span>
+              ) : client.outdated ? (
+                <span style={{ color: '#dc2626' }}>
+                  v{client.version} — 浏览器里加载的还是旧副本，请在 chrome://extensions 点「重新加载」
+                  （应为 v{client.current}）
+                </span>
+              ) : (
+                <span style={{ color: '#15803d' }}>v{client.version}（与桌面端一致）</span>
+              )}
+            </span>
+          </div>
+
+          <div className="card-actions">
+            <button className="btn btn-primary btn-sm" onClick={copyToken} disabled={!token || copying}>
+              <Icon name="copy" size={13} />{copying ? '正在复制…' : '复制到剪贴板'}
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setRotateOpen(true)}>
+              <Icon name="refresh" size={13} />重新生成
+            </button>
+          </div>
+
+          <div className="alert alert-info" style={{ marginTop: 12 }}>
+            <Icon name="info" size={14} />
+            <div>
+              令牌只以脱敏形式展示（前 4 位 + 后 4 位），完整值不会进入界面，也无法被截图或复制走：
+              点「复制到剪贴板」后直接去插件弹窗粘贴即可，剪贴板里的令牌会在 60 秒后自动清空。
+              插件弹窗已配对后只显示「已配对」，同样不回显令牌。重新生成后旧令牌立即失效，插件需要重新配对。
+            </div>
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="import" size={15} /></div>
+            <div>
+              <h3>第一步：提取插件</h3>
+              <p>将扩展解压到「下载」文件夹并自动打开目录。已存在则覆盖更新，版本随桌面端。</p>
+            </div>
+          </div>
+
+          {browsers.length > 0 && (
+            <div className="kv">
+              <span className="kv-label">已检测到</span>
+              <span className="kv-value" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {browsers.map((b) => <span key={b} className="tag">{b}</span>)}
+              </span>
+            </div>
+          )}
+
+          <div className="card-actions">
+            <button className="btn btn-primary btn-sm" onClick={exportExt} disabled={loading}>
+              <Icon name="import" size={13} />
+              {loading ? '正在提取…' : '提取并打开插件目录'}
+            </button>
+          </div>
+
+          {dest && (
+            <div className="alert alert-success" style={{ marginTop: 12 }}>
+              <Icon name="check" size={14} />
+              <div><b>已提取</b><span style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>{dest}</span></div>
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="puzzle" size={15} /></div>
+            <div>
+              <h3>第二步：加载到浏览器</h3>
+              <p>未上架扩展商店，需要通过「开发者模式」手动加载。</p>
+            </div>
+          </div>
+
+          <div className="steps">
+            <div className="step">
+              <div className="step-n">1</div>
+              <div>
+                <h4>打开扩展管理页面</h4>
+                <p>在 Chrome / Edge 中访问 <code>chrome://extensions</code>，或从菜单进入扩展程序。</p>
+              </div>
+            </div>
+            <div className="step">
+              <div className="step-n">2</div>
+              <div>
+                <h4>开启开发者模式</h4>
+                <p>打开页面右上角的「开发者模式」开关。</p>
+              </div>
+            </div>
+            <div className="step">
+              <div className="step-n">3</div>
+              <div>
+                <h4>加载已解压的扩展</h4>
+                <p>点击「加载已解压的扩展程序」，选择刚导出的 <code>LocalPass-Extension</code> 文件夹。</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="alert alert-info" style={{ marginTop: 16 }}>
+            <Icon name="info" size={14} />
+            <div>保持桌面端已解锁，插件才能读取凭据；关闭「启用 LocalPass」开关可随时停用自动填充。</div>
+          </div>
+        </section>
       </div>
+
+      <Dialog
+        open={rotateOpen}
+        title="重新生成配对令牌？"
+        description="生成后旧令牌立即失效，浏览器插件会读不到凭据，直到你在插件弹窗里填入新令牌。"
+        confirmText="重新生成"
+        danger
+        busy={rotating}
+        onCancel={() => setRotateOpen(false)}
+        onConfirm={rotateToken}
+      />
     </div>
   );
-};
-
-export default ExtensionView;
+}

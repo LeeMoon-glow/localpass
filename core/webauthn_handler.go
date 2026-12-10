@@ -71,15 +71,20 @@ func GenerateWebAuthnCreateResponse(req WebAuthnCreateRequest) (*WebAuthnCreateR
 	credIDLen := make([]byte, 2)
 	binary.BigEndian.PutUint16(credIDLen, uint16(len(credID)))
 
-	// COSE Key (Map)
+	// COSE Key (Map) — x/y 必须 32 字节前导 0 填充，否则 Google 等服务端会因公钥长度校验失败
+	xBytes := make([]byte, 32)
+	yBytes := make([]byte, 32)
+	pk.X.FillBytes(xBytes)
+	pk.Y.FillBytes(yBytes)
 	coseKey := map[int]interface{}{
-		1:  2,            // kty: EC2
-		3:  -7,           // alg: ES256
-		-1: 1,            // crv: P-256
-		-2: pk.X.Bytes(), // x
-		-3: pk.Y.Bytes(), // y
+		1:  2,      // kty: EC2
+		3:  -7,     // alg: ES256
+		-1: 1,      // crv: P-256
+		-2: xBytes, // x 32 bytes
+		-3: yBytes, // y 32 bytes
 	}
-	coseKeyBytes, _ := cbor.Marshal(coseKey)
+	encMode, _ := cbor.CanonicalEncOptions().EncMode()
+	coseKeyBytes, _ := encMode.Marshal(coseKey)
 
 	attestedData := append(aaguid, credIDLen...)
 	attestedData = append(attestedData, credID...)
@@ -87,13 +92,13 @@ func GenerateWebAuthnCreateResponse(req WebAuthnCreateRequest) (*WebAuthnCreateR
 
 	authData = append(authData, attestedData...)
 
-	// 5. Attestation Object
+	// 5. Attestation Object — 使用 Canonical CBOR 保证确定性编码
 	attObj := map[string]interface{}{
 		"fmt":      "none",
 		"authData": authData,
 		"attStmt":  map[string]interface{}{},
 	}
-	attObjBytes, _ := cbor.Marshal(attObj)
+	attObjBytes, _ := encMode.Marshal(attObj)
 	attObjB64 := base64.RawURLEncoding.EncodeToString(attObjBytes)
 
 	resp := &WebAuthnCreateResponse{
@@ -123,15 +128,15 @@ type WebAuthnGetRequest struct {
 }
 
 type WebAuthnGetResponse struct {
-	ID        string `json:"id"`
-	RawID     string `json:"rawId"`
-	Type      string `json:"type"` // "public-key"
+	ID        string   `json:"id"`
+	RawID     string   `json:"rawId"`
+	Type      string   `json:"type"` // "public-key"
 	ClientExt struct{} `json:"clientExtensionResults"`
 	Response  struct {
-		AuthenticatorData  string `json:"authenticatorData"` // Base64URL
-		ClientDataJSON     string `json:"clientDataJSON"`    // Base64URL
-		Signature          string `json:"signature"`         // Base64URL
-		UserHandle         string `json:"userHandle"`        // Base64URL
+		AuthenticatorData string `json:"authenticatorData"` // Base64URL
+		ClientDataJSON    string `json:"clientDataJSON"`    // Base64URL
+		Signature         string `json:"signature"`         // Base64URL
+		UserHandle        string `json:"userHandle"`        // Base64URL
 	} `json:"response"`
 }
 
@@ -157,7 +162,7 @@ func GenerateWebAuthnGetResponse(req WebAuthnGetRequest, passkey *PasskeyData) (
 	// 2. AuthenticatorData
 	rpIDHash := sha256.Sum256([]byte(req.RPID))
 	flags := byte(0x05) // UP (1) | UV (4) = 5
-	
+
 	authData := make([]byte, 37)
 	copy(authData[0:32], rpIDHash[:])
 	authData[32] = flags
@@ -166,13 +171,13 @@ func GenerateWebAuthnGetResponse(req WebAuthnGetRequest, passkey *PasskeyData) (
 	// 3. Signature over (authData + sha256(clientDataJSON))
 	clientDataHash := sha256.Sum256([]byte(clientData))
 	sigData := append(authData, clientDataHash[:]...)
-	
+
 	hashed := sha256.Sum256(sigData)
 	sig, err := ecdsa.SignASN1(rand.Reader, ecdsaPriv, hashed[:])
 	if err != nil {
 		return nil, err
 	}
-	
+
 	resp := &WebAuthnGetResponse{
 		ID:    passkey.CredentialID,
 		RawID: passkey.CredentialID,
@@ -182,6 +187,6 @@ func GenerateWebAuthnGetResponse(req WebAuthnGetRequest, passkey *PasskeyData) (
 	resp.Response.ClientDataJSON = clientDataB64
 	resp.Response.Signature = base64.RawURLEncoding.EncodeToString(sig)
 	resp.Response.UserHandle = passkey.UserHandle
-	
+
 	return resp, nil
 }

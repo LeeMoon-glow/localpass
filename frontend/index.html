@@ -1,11 +1,19 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>localpass</title>
+    <title>LocalPass</title>
 </head>
 <body>
+<script>
+  // 同步打标记，避免「先按原生标题栏排版、再跳一下」的闪动。
+  // macOS 构建隐藏了原生标题栏（见 main.go 的 mac.TitleBarHiddenInset），
+  // 需要给左上角的红绿灯按钮让出位置；Windows 保留系统标题栏，不加这个类。
+  if (/Macintosh|Mac OS X/.test(navigator.userAgent)) {
+    document.documentElement.classList.add('titlebar-inset');
+  }
+</script>
 <div id="root"></div>
 <script src="./src/main.tsx" type="module"></script>
 </body>

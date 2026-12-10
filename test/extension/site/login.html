@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><title>坚果云 - 登录</title></head>
+<body>
+  <div class="tabs">
+    <form id="login_form" method="POST" action="/d/login">
+      <input type="email" name="login_email" id="login_email" class="span4">
+      <input type="password" name="login_password" id="login_password" class="span4">
+      <input type="checkbox" name="remember_me">
+      <input type="hidden" value="/d/home" name="login_dest_uri">
+      <button id="login-button" class="row4" type="submit">登录</button>
+    </form>
+    <form id="signup_form" method="POST" action="/d/signup" style="display:none">
+      <input type="email" name="email" id="signup_email">
+      <input type="password" name="password" id="signup_password">
+      <input type="password" name="retype_password" id="signup_retypepwd">
+      <button id="signup-button" class="row4" type="submit">完成注册</button>
+    </form>
+  </div>
+</body></html>

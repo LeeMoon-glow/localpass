@@ -27,7 +27,7 @@ type SyncProvider interface {
 	// GetRevision gets the latest revision or modified time of the remote vault.
 	// Used for conflict resolution and checking for updates.
 	GetRevision(ctx context.Context) (time.Time, error)
-	
+
 	// GetProviderName returns the human-readable name of the provider.
 	GetProviderName() string
 }

@@ -38,13 +38,67 @@ async function decryptData(encryptedObj) {
   return new TextDecoder().decode(decrypted);
 }
 
+// --- Local Pass Request Helper ---
+// 桌面端可能没启动/已锁定/无响应，统一 4 秒超时，避免请求悬挂导致页面弹窗永远等不到结果
+const LP_BASE = "http://127.0.0.1:4848";
+const LP_TIMEOUT = 4000;
+
+// 桌面端要求数据接口带令牌：只监听回环挡不住同机进程和网页，令牌才是准入门槛。
+async function lpToken() {
+  const { extension_token } = await chrome.storage.local.get("extension_token");
+  return (extension_token || "").trim();
+}
+
+async function lpFetch(path, options = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), LP_TIMEOUT);
+  const token = await lpToken();
+  const headers = { ...(options.headers || {}) };
+  if (token) headers["X-LocalPass-Token"] = token;
+  // 自报版本：桌面端据此告诉用户「浏览器里跑的是不是最新那份插件」
+  try {
+    headers["X-LocalPass-Ext-Version"] = chrome.runtime.getManifest().version;
+  } catch (e) { /* 老上下文忽略 */ }
+  const opts = { ...options, headers, signal: ctrl.signal };
+  return fetch(LP_BASE + path, opts).finally(() => clearTimeout(timer));
+}
+
+// 永久性失败：重试多少次都一样，不该进离线队列装作「稍后会同步」。
+// 401 令牌不对 / 403 来源被拒 / 400 载荷被拒 / 409 冲突 —— 必须立刻告诉用户。
+const LP_PERMANENT_STATUS = new Set([400, 401, 403, 409]);
+
+function describeFailure(status, detail) {
+  const body = String(detail || "").toLowerCase();
+  if (/locked|未解锁/.test(body)) return "桌面端已锁定，解锁后会自动写入";
+  if (status === 401) return "令牌不对或未配对：请到插件弹窗重新粘贴配对令牌";
+  if (status === 403) return "来源被拒：请在扩展弹窗里操作，或重新加载扩展";
+  if (status === 409) return "已存在同站点同账号的条目，需先在桌面端处理冲突";
+  if (status === 400) return "服务端拒绝该请求：参数不合法";
+  if (status >= 500) return "桌面端写入失败（HTTP " + status + "）";
+  return "桌面端返回 HTTP " + status;
+}
+
+// 把最近的失败原因留在 storage 里，弹窗能显示，用户不用开控制台也知道为什么没存上
+async function noteFailure(reason) {
+  try {
+    await chrome.storage.local.set({ last_save_error: reason || "", last_save_error_at: Date.now() });
+  } catch (e) {
+    // storage 失败不影响主流程
+  }
+}
+
 // --- Offline Queue Management ---
+// 只在「桌面端暂时不可用」时暂存：锁定、5xx、连不上。
+// 队列上限 200：异常情况下别把 storage 撑爆。
+const OFFLINE_QUEUE_LIMIT = 200;
+
 async function saveOfflinePassword(payload) {
   const encrypted = await encryptData(JSON.stringify(payload));
   const result = await chrome.storage.local.get("offline_queue");
   const queue = result.offline_queue || [];
   queue.push(encrypted);
-  await chrome.storage.local.set({ offline_queue: queue });
+  const trimmed = queue.length > OFFLINE_QUEUE_LIMIT ? queue.slice(-OFFLINE_QUEUE_LIMIT) : queue;
+  await chrome.storage.local.set({ offline_queue: trimmed });
 }
 
 async function syncOfflinePasswords() {
@@ -52,37 +106,61 @@ async function syncOfflinePasswords() {
   const queue = result.offline_queue || [];
   if (queue.length === 0) return;
 
-  let remainingQueue = [];
+  const remaining = [];
   let serverDown = false;
+  let dropped = 0;
+  let lastReason = "";
 
-  for (let i = 0; i < queue.length; i++) {
-    const encryptedItem = queue[i];
+  for (const encryptedItem of queue) {
     if (serverDown) {
-      remainingQueue.push(encryptedItem);
+      remaining.push(encryptedItem);
       continue;
     }
-    
+
+    let payload;
     try {
-      const decryptedStr = await decryptData(encryptedItem);
-      const payload = JSON.parse(decryptedStr);
-      
-      const res = await fetch("http://127.0.0.1:4848/api/save", {
+      payload = JSON.parse(await decryptData(encryptedItem));
+    } catch (e) {
+      dropped++;
+      lastReason = "暂存条目无法解密，已丢弃";
+      continue;
+    }
+
+    try {
+      const res = await lpFetch("/api/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      
-      if (!res.ok) {
-        throw new Error("Sync returned non-200");
+
+      if (res.ok) continue;
+
+      const detail = await res.text().catch(() => "");
+      const reason = describeFailure(res.status, detail);
+      const retryable = res.status >= 500 && !LP_PERMANENT_STATUS.has(res.status);
+      if (!retryable) {
+        // 401/403/400/409：再试一万次也一样，留着只会把队列卡成黑洞
+        dropped++;
+        lastReason = reason;
+        continue;
       }
+      serverDown = true;
+      lastReason = reason;
+      remaining.push(encryptedItem);
     } catch (e) {
       serverDown = true;
-      remainingQueue.push(encryptedItem);
+      lastReason = "连不上桌面端";
+      remaining.push(encryptedItem);
     }
   }
-  
-  if (remainingQueue.length !== queue.length) {
-    await chrome.storage.local.set({ offline_queue: remainingQueue });
+
+  if (remaining.length !== queue.length) {
+    await chrome.storage.local.set({ offline_queue: remaining });
+  }
+  if (dropped > 0) {
+    await noteFailure(lastReason + "（已丢弃 " + dropped + " 条写不进去的暂存）");
+  } else if (remaining.length === 0 && queue.length > 0) {
+    await noteFailure("");
   }
 }
 
@@ -98,10 +176,54 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 syncOfflinePasswords();
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  chrome.storage.local.get("lp_enabled", (r) => {
+    if (r.lp_enabled === false) {
+      sendResponse({ success: false, error: "disabled" });
+      return;
+    }
+    handleMessage(request, sender, sendResponse);
+  });
+  return true; // Keep message channel open for async response
+});
+
+function handleMessage(request, sender, sendResponse) {
+  // 页面里有「未保存的账号」：点亮工具栏角标。
+  // 页面内的弹窗会被站点重绘/样式干掉，角标在页面之外，用户一定能看见。
+  if (request.type === "PENDING_STATE") {
+    try {
+      if (request.has) {
+        chrome.action.setBadgeBackgroundColor({ color: "#10b981" });
+        chrome.action.setBadgeText({ text: "1" });
+        chrome.action.setTitle({ title: "LocalPass：有账号待保存，点开确认" });
+      } else {
+        chrome.action.setBadgeText({ text: "" });
+        chrome.action.setTitle({ title: "LocalPass" });
+      }
+    } catch (e) { /* 老版本 Chrome 忽略 */ }
+    sendResponse({ success: true });
+    return;
+  }
+
+  // 子框架抓到的凭据：转给该标签页的顶层框架，由顶层统一弹保存确认框
+  if (request.type === "FRAME_CRED") {
+    const tabId = sender && sender.tab && sender.tab.id;
+    if (tabId != null && request.cred && request.cred.password) {
+      chrome.tabs.sendMessage(
+        tabId,
+        { type: "FRAME_CRED", cred: request.cred },
+        { frameId: 0 },
+        () => { void chrome.runtime.lastError; }
+      );
+    }
+    sendResponse({ success: true });
+    return;
+  }
+
   if (request.type === "FETCH_PASSWORDS") {
-    fetch(`http://127.0.0.1:4848/api/passwords?domain=${encodeURIComponent(request.domain)}`)
+    lpFetch(`/api/passwords?domain=${encodeURIComponent(request.domain)}`)
       .then(res => {
-        if (!res.ok) throw new Error("LocalPass desktop app is locked or not running.");
+        if (res.status === 401) throw new Error("未授权：请在扩展弹窗填入配对令牌，或确认桌面端已解锁");
+        if (!res.ok) throw new Error("本地服务返回 HTTP " + res.status);
         return res.json();
       })
       .then(data => sendResponse({ success: true, data }))
@@ -111,27 +233,70 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.type === "SAVE_PASSWORD") {
-    fetch("http://127.0.0.1:4848/api/save", {
+    lpFetch("/api/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request.payload)
     })
-      .then(res => res.json())
-      .then(data => sendResponse({ success: true }))
-      .catch(async err => {
+      .then(async res => {
+        if (res.ok) {
+          await chrome.storage.local.set({ last_save_error: "", last_save_error_at: Date.now() });
+          sendResponse({ success: true });
+          return;
+        }
+        const detail = await res.text().catch(() => "");
+        const reason = describeFailure(res.status, detail);
+        const retryable = res.status >= 500 && !LP_PERMANENT_STATUS.has(res.status);
+
+        // 令牌错/来源拒/载荷拒/冲突：重试不会变好，宁可报错也不能假装存上了
+        if (!retryable) {
+          await noteFailure(reason);
+          sendResponse({ success: false, error: reason, status: res.status });
+          return;
+        }
+
+        // 桌面端锁定 / 5xx：先加密暂存，解锁或服务恢复后由 syncOfflinePasswords 补写
         try {
           await saveOfflinePassword(request.payload);
-          sendResponse({ success: true, offline: true });
+          await noteFailure(reason);
+          sendResponse({ success: true, offline: true, reason: reason });
         } catch (e) {
-          sendResponse({ success: false, error: "Offline save failed" });
+          await noteFailure("写入暂存队列失败：" + String(e));
+          sendResponse({ success: false, error: "写入暂存队列失败：" + String(e) });
+        }
+      })
+      .catch(async err => {
+        // 网络层失败：桌面端没启动、端口不对、扩展没有该端口的 host 权限
+        const reason = "连不上桌面端（" + (err && err.name === "AbortError" ? "请求超时" : String(err).slice(0, 80)) + "）";
+        try {
+          await saveOfflinePassword(request.payload);
+          await noteFailure(reason);
+          sendResponse({ success: true, offline: true, reason: reason });
+        } catch (e) {
+          await noteFailure(reason);
+          sendResponse({ success: false, error: reason + "，离线暂存也失败" });
         }
       });
-      
+
+    return true;
+  }
+
+  if (request.type === "SYNC_OFFLINE") {
+    syncOfflinePasswords()
+      .then(async () => {
+        const r = await chrome.storage.local.get(["offline_queue", "last_save_error"]);
+        sendResponse({
+          success: true,
+          remaining: (r.offline_queue || []).length,
+          error: r.last_save_error || ""
+        });
+      })
+      .catch(e => sendResponse({ success: false, error: String(e) }));
     return true;
   }
 
   if (request.type === "WEBAUTHN_CREATE") {
-    fetch("http://127.0.0.1:4848/api/webauthn/create", {
+    lpFetch("/api/webauthn/create", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request.payload)
@@ -147,7 +312,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.type === "WEBAUTHN_GET") {
-    fetch("http://127.0.0.1:4848/api/webauthn/get", {
+    lpFetch("/api/webauthn/get", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request.payload)
@@ -163,7 +328,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.type === "VERIFY_AUTH") {
-    fetch("http://127.0.0.1:4848/api/verify", {
+    lpFetch("/api/verify", {
       method: "POST"
     })
       .then(res => {
@@ -175,4 +340,4 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       
     return true;
   }
-});
+}

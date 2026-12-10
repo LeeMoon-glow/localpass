@@ -1,0 +1,2 @@
+# 占位文件：让 //go:embed all:frontend/dist 在干净克隆里也能编译。
+# 真实产物由 wails build / npm run build 生成，已被 .gitignore 忽略。

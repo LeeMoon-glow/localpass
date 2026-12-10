@@ -2,9 +2,53 @@
 // 原生表单注入、悬浮菜单与 WebAuthn 拦截
 
 const domain = window.location.hostname;
+
+// 登录表单嵌在 iframe 里的站点（不少路由器 / 企业后台就是这样）：
+// 密码框在子框架里，顶层根本查不到。子框架里不做任何 UI，只把抓到的东西转给顶层。
+// 顶层框架的 UI 在下面 else 分支里，行为不变。
+if (window.top !== window.self) {
+  const lpCollectFrameCred = () => {
+    let pw = null;
+    for (const el of document.querySelectorAll('input')) {
+      if (((el.type || '').toLowerCase() === 'password') && el.value) pw = el;
+    }
+    if (!pw) return null;
+    let username = '';
+    for (const el of document.querySelectorAll('input')) {
+      const t = (el.type || 'text').toLowerCase();
+      if (t !== 'text' && t !== 'email' && t !== 'tel') continue;
+      if (!el.value || !el.value.trim()) continue;
+      if (el.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING) username = el.value.trim();
+    }
+    return { username, password: pw.value, url: location.href, title: document.title };
+  };
+
+  let lpRelayed = false;
+  const lpRelayFrameCred = () => {
+    if (lpRelayed) return;              // submit 与 pagehide 会连着触发，别转两次
+    const cred = lpCollectFrameCred();
+    if (!cred) return;
+    lpRelayed = true;
+    try {
+      chrome.runtime.sendMessage({ type: "FRAME_CRED", cred });
+    } catch (e) { /* 扩展重载时上下文会失效 */ }
+  };
+
+  document.addEventListener("submit", lpRelayFrameCred, true);
+  window.addEventListener("pagehide", lpRelayFrameCred, true);
+  // 弹窗里点「保存当前页面账号」时，后台会向所有 frame 要一次
+  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (msg && msg.type === "COLLECT_FRAME_CRED") {
+      respond(lpCollectFrameCred());
+      return true;
+    }
+  });
+} else {
+
 let activeInput = null;
 let shadowContainer = null;
 let credentialsCache = null;
+let extensionEnabled = true;
 
 // ================= UI Helpers =================
 function createShadowHost() {
@@ -13,7 +57,9 @@ function createShadowHost() {
   host.style.top = '20px';
   host.style.right = '20px';
   host.style.zIndex = '2147483647';
-  document.body.appendChild(host);
+  // 挂到 <html> 而不是 <body>：部分内网后台登录成功后会整块重写 body，
+  // 挂在 body 上的提示节点会跟着被清掉。
+  (document.documentElement || document.body).appendChild(host);
   return host;
 }
 
@@ -21,7 +67,16 @@ let toastHost = null;
 function getToastHost() {
   if (!toastHost) {
     toastHost = createShadowHost();
-    toastHost.attachShadow({ mode: 'open' });
+    const root = toastHost.attachShadow({ mode: 'open' });
+    // 入场动画只用 transform/scale：opacity 恒为 1。
+    // 之前靠 requestAnimationFrame 把 opacity 从 0 改到 1，而后台标签页会暂停 rAF，
+    // 结果提示框永远停在 opacity:0——用户什么都看不到，只在日志里留下一次 Fetch。
+    const st = document.createElement('style');
+    st.textContent = `
+      @keyframes lp-slide { from { transform: translateX(10px); } to { transform: translateX(0); } }
+      @keyframes lp-pop { from { transform: scale(.96); } to { transform: scale(1); } }
+    `;
+    root.appendChild(st);
   }
   return toastHost;
 }
@@ -39,69 +94,123 @@ function showToast(message, duration = 3000) {
     font-family: system-ui, sans-serif;
     font-size: 14px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-    opacity: 0;
-    transform: translateX(100%);
-    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    animation: lp-slide .18s ease-out;
   `;
   toast.innerText = message;
   root.appendChild(toast);
-  
-  requestAnimationFrame(() => {
-    toast.style.opacity = '1';
-    toast.style.transform = 'translateX(0)';
-  });
-  
+
   if (duration > 0) {
     setTimeout(() => {
+      toast.style.transition = 'opacity .25s ease';
       toast.style.opacity = '0';
-      toast.style.transform = 'translateX(100%)';
-      setTimeout(() => toast.remove(), 300);
+      setTimeout(() => toast.remove(), 260);
     }, duration);
   }
 }
 
-function showConfirmDialog(title, desc, onAllow, onDeny) {
+function showConfirmDialog(title, desc, onAllow, onDeny, opts = {}) {
+  // 同一个弹窗被通行密钥流程复用（创建/使用 Passkey），按钮文案必须跟着场景走。
+  // 之前写死「不保存 / 保存」，点在 Passkey 确认框上就像要保存密码，语义完全错位。
+  const confirmLabel = opts.confirmLabel || "保存";
+  const cancelLabel = opts.cancelLabel || "不保存";
   const host = getToastHost();
   const root = host.shadowRoot;
   const dialog = document.createElement('div');
+  // 标准模态外观：标题栏 + 右上角关闭 × + 独立正文区 + 底部按钮区。
+  // 位置仍贴右侧、不加遮罩，所以「像个正经弹窗」和「不挡页面」两个要求同时满足。
   dialog.style.cssText = `
     background: #1e1e24;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     color: white;
-    padding: 16px;
-    border-radius: 12px;
-    margin-bottom: 10px;
+    padding: 0;
+    border-radius: 14px;
     font-family: system-ui, sans-serif;
-    width: 300px;
-    box-shadow: 0 10px 25px rgba(0,0,0,0.5);
-    opacity: 0;
-    transform: translateX(100%);
-    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.3);
+    pointer-events: auto;
+    animation: lp-pop .18s ease-out;
   `;
-  
+
   dialog.innerHTML = `
-    <div style="font-weight: 600; font-size: 15px; margin-bottom: 8px; color: #10b981;">🛡️ ${title}</div>
-    <div style="font-size: 13px; color: #9ca3af; margin-bottom: 16px;">${desc}</div>
-    <div style="display: flex; gap: 8px; justify-content: flex-end;">
-      <button id="lp-deny" style="padding: 6px 12px; border-radius: 6px; border: none; background: rgba(255,255,255,0.1); color: white; cursor: pointer;">拒绝</button>
-      <button id="lp-allow" style="padding: 6px 12px; border-radius: 6px; border: none; background: #10b981; color: white; cursor: pointer; font-weight: 500;">允许</button>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 16px;background:rgba(255,255,255,0.03);border-bottom:1px solid rgba(255,255,255,0.08);">
+      <div style="font-weight:600;font-size:14px;color:#e2e8f0;">🛡️ ${title}</div>
+      <span id="lp-countdown" style="margin-left:auto;margin-right:6px;font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums;"></span>
+      <button id="lp-x" title="稍后再说" aria-label="关闭" style="width:24px;height:24px;line-height:1;display:flex;align-items:center;justify-content:center;border:none;border-radius:6px;background:transparent;color:#94a3b8;font-size:16px;cursor:pointer;">×</button>
+    </div>
+    <div style="font-size:13px;color:#cbd5e1;line-height:1.6;padding:16px;">${desc}</div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;padding:12px 16px;border-top:1px solid rgba(255,255,255,0.08);background:rgba(0,0,0,0.12);">
+      <button id="lp-deny" style="padding:8px 14px;border-radius:8px;border:none;background:rgba(255,255,255,0.1);color:white;cursor:pointer;font-size:13px;">${cancelLabel}</button>
+      <button id="lp-allow" style="padding:8px 18px;border-radius:8px;border:none;background:#10b981;color:white;cursor:pointer;font-weight:600;font-size:13px;">${confirmLabel}</button>
     </div>
   `;
-  
-  dialog.querySelector('#lp-allow').onclick = () => { close(); onAllow(); };
-  dialog.querySelector('#lp-deny').onclick = () => { close(); onDeny(); };
-  
-  root.appendChild(dialog);
-  
-  requestAnimationFrame(() => {
-    dialog.style.opacity = '1';
-    dialog.style.transform = 'translateX(0)';
-  });
-  
+
+  // 默认停在右上角，并且「依次弹出」：
+  // 提示层宿主本身是 position:fixed;top:20px;right:20px，这里不再自己定位，
+  // 而是作为它的普通子元素参与竖向排列 —— 多个确认框会一个接一个往下排，
+  // 与 toast 也共用同一条右栏，不会互相盖住。整条右栏 pointer-events:none，
+  // 只有卡片本身接收点击，页面其它地方照常可用。
+  const wrap = document.createElement('div');
+  wrap.style.cssText = [
+    'display:flex',
+    'flex-direction:column',
+    'align-items:flex-end',
+    'gap:10px',
+    'pointer-events:none',
+    'background:transparent',
+    'margin-bottom:10px',
+  ].join(';');
+  wrap.appendChild(dialog);
+
+  // 超时只收起 UI，不替用户做决定：pending 保留，页面再次可见或下次登录还能再问
+  // 倒计时自动消失：右上角显示剩余秒数，数到 0 收起卡片。
+  // 保存流程超时 = 「稍后再说」（暂存保留、角标继续亮），通行密钥流程超时 = 取消并回传。
+  const countdownEl = dialog.querySelector('#lp-countdown');
+  let timer = null;
+  if (opts.timeoutMs > 0 && countdownEl) {
+    let left = Math.ceil(opts.timeoutMs / 1000);
+    countdownEl.textContent = left + 's';
+    timer = setInterval(() => {
+      left -= 1;
+      if (left > 0) {
+        countdownEl.textContent = left + 's';
+        return;
+      }
+      if (timer) { clearInterval(timer); timer = null; }
+      close();
+      if (opts.onTimeout) opts.onTimeout();
+      else if (opts.onDismiss) opts.onDismiss();
+    }, 1000);
+  }
+  const stopTimer = () => { if (timer) { clearInterval(timer); timer = null; } };
+
+  dialog.querySelector('#lp-allow').onclick = () => { stopTimer(); close(); onAllow(); };
+  dialog.querySelector('#lp-deny').onclick = () => { stopTimer(); close(); onDeny(); };
+  // × 和 Esc 只是「稍后再说」：不清理暂存、不标记已处理，角标继续亮着
+  // × / Esc：保存流程里是「稍后再说」（暂存留着），通行密钥流程里必须真的取消，
+  // 否则 WebAuthn 请求会一直悬着，页面那边只能干等超时。
+  const dismiss = () => { stopTimer(); close(); if (opts.onDismiss) opts.onDismiss(); };
+  dialog.querySelector('#lp-x').onclick = dismiss;
+  const onKey = (ev) => { if (ev.key === 'Escape') { dismiss(); } };
+  document.addEventListener('keydown', onKey, true);
+
+  root.appendChild(wrap);
+  // 兜底：宿主若被站点样式压成 0 尺寸（transform/zoom），改成自己定位到右上角。
+  try {
+    if (wrap.getBoundingClientRect().width < 10) {
+      wrap.style.cssText = 'position:fixed;right:16px;top:20px;display:flex;flex-direction:column;align-items:flex-end;gap:10px;pointer-events:none;background:transparent;z-index:2147483646;';
+      (document.documentElement || document.body).appendChild(wrap);
+    }
+  } catch (e) { /* 量不到就保持原样 */ }
+
   function close() {
-    dialog.style.opacity = '0';
-    dialog.style.transform = 'translateX(100%)';
-    setTimeout(() => dialog.remove(), 300);
+    stopTimer();
+    if (countdownEl) countdownEl.textContent = '';
+    document.removeEventListener('keydown', onKey, true);
+    wrap.style.transition = 'opacity .2s ease';
+    wrap.style.opacity = '0';
+    setTimeout(() => wrap.remove(), 220);
   }
 }
 
@@ -117,11 +226,11 @@ function showPasskeySelector(passkeys, onSelect, onCancel) {
     border-radius: 12px;
     margin-bottom: 10px;
     font-family: system-ui, sans-serif;
-    width: 300px;
-    box-shadow: 0 10px 25px rgba(0,0,0,0.5);
-    opacity: 0;
-    transform: translateX(100%);
-    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    width: 320px;
+    box-shadow: 0 18px 45px rgba(0,0,0,0.35);
+    pointer-events: auto;
+    margin-bottom: 10px;
+    animation: lp-pop .18s ease-out;
     overflow: hidden;
   `;
   
@@ -157,16 +266,13 @@ function showPasskeySelector(passkeys, onSelect, onCancel) {
   });
   
   root.appendChild(dialog);
-  
-  requestAnimationFrame(() => {
-    dialog.style.opacity = '1';
-    dialog.style.transform = 'translateX(0)';
-  });
-  
+
+  // 入场只用 CSS 动画：早期这里靠 requestAnimationFrame 改 opacity，
+  // 而后台标签页会暂停 rAF —— 选择框永远停在 opacity:0，用户什么都看不到。
   function close() {
+    dialog.style.transition = 'opacity .2s ease';
     dialog.style.opacity = '0';
-    dialog.style.transform = 'translateX(100%)';
-    setTimeout(() => dialog.remove(), 300);
+    setTimeout(() => dialog.remove(), 220);
   }
 }
 
@@ -178,6 +284,16 @@ script.onload = function() { this.remove(); };
 
 window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data || !event.data.type) return;
+
+  // 扩展被关闭时，Passkey 请求一律回退给系统处理
+  if (!extensionEnabled) {
+    if (event.data.type === "LP_WEBAUTHN_CREATE_REQ") {
+      window.postMessage({ type: "LP_WEBAUTHN_CREATE_RES", reqId: event.data.reqId, error: "Fallback" }, "*");
+    } else if (event.data.type === "LP_WEBAUTHN_GET_REQ") {
+      window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "Fallback" }, "*");
+    }
+    return;
+  }
 
   if (event.data.type === "LP_WEBAUTHN_CREATE_REQ") {
     showConfirmDialog(
@@ -200,6 +316,12 @@ window.addEventListener("message", (event) => {
       },
       () => {
         window.postMessage({ type: "LP_WEBAUTHN_CREATE_RES", reqId: event.data.reqId, error: "User cancelled" }, "*");
+      },
+      {
+        confirmLabel: "创建",
+        cancelLabel: "取消",
+        timeoutMs: 10000,
+        onDismiss: () => window.postMessage({ type: "LP_WEBAUTHN_CREATE_RES", reqId: event.data.reqId, error: "User cancelled" }, "*"),
       }
     );
   }
@@ -214,12 +336,24 @@ window.addEventListener("message", (event) => {
           // fallback asking if they want to proceed (maybe hardware key?)
           showConfirmDialog("使用通行密钥登录", `LocalPass 未找到该网站的 Passkey。是否转交系统处理？`,
             () => executeWebAuthnGet(event, null),
-            () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*")
+            () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*"),
+            {
+              confirmLabel: "转交系统",
+              cancelLabel: "取消",
+              timeoutMs: 10000,
+              onDismiss: () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*"),
+            }
           );
         } else if (passkeys.length === 1) {
           showConfirmDialog("使用通行密钥登录", `以 ${passkeys[0].username} 身份登录 ${event.data.payload.rpId}？`,
             () => executeWebAuthnGet(event, passkeys[0]),
-            () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*")
+            () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*"),
+            {
+              confirmLabel: "使用此密钥",
+              cancelLabel: "取消",
+              timeoutMs: 10000,
+              onDismiss: () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*"),
+            }
           );
         } else {
           showPasskeySelector(passkeys, 
@@ -281,11 +415,10 @@ function fetchAndShowMenu(inputEl) {
   }
 
   chrome.runtime.sendMessage({ type: "FETCH_PASSWORDS", domain: domain }, (response) => {
-    if (response && response.success && response.data.length > 0) {
+    // 只在有结果时写缓存：桌面端当时锁着/没起来的话，下次聚焦还能重试
+    if (response && response.success && response.data && response.data.length > 0) {
       credentialsCache = response.data;
       showMenu(inputEl, credentialsCache.filter(c => c.type === 'password'));
-    } else {
-      credentialsCache = [];
     }
   });
 }
@@ -301,14 +434,17 @@ function showMenu(inputEl, credentials) {
   shadowContainer.style.top = `${window.scrollY + rect.bottom + 5}px`;
   shadowContainer.style.left = `${window.scrollX + rect.left}px`;
   shadowContainer.style.zIndex = '2147483647';
+  // 容器本身不吃指针事件：菜单下方的「登录」按钮点得着。
+  // 之前整块 250px 宽的菜单压住按钮，用户第一下点击被菜单吃掉，按钮毫无反应。
+  shadowContainer.style.pointerEvents = 'none';
   
   const shadowRoot = shadowContainer.attachShadow({ mode: 'closed' });
   
   const style = document.createElement('style');
   style.textContent = `
-    .lp-menu { background: #1e1e24; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); font-family: system-ui, sans-serif; width: 250px; overflow: hidden; color: #fff; }
+    .lp-menu { background: #1e1e24; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); font-family: system-ui, sans-serif; width: 250px; overflow: hidden; color: #fff; pointer-events: none; max-height: 240px; overflow-y: auto; }
     .lp-header { padding: 8px 12px; font-size: 12px; color: #9ca3af; background: rgba(0,0,0,0.2); border-bottom: 1px solid rgba(255,255,255,0.05); }
-    .lp-item { padding: 10px 12px; cursor: pointer; transition: background 0.15s; }
+    .lp-item { padding: 10px 12px; cursor: pointer; transition: background 0.15s; pointer-events: auto; }
     .lp-item:hover { background: rgba(255,255,255,0.1); }
     .lp-title { font-size: 14px; font-weight: 500; margin-bottom: 2px; }
     .lp-username { font-size: 12px; color: #9ca3af; }
@@ -355,31 +491,50 @@ function showMenu(inputEl, credentials) {
   
   shadowRoot.appendChild(menu);
   document.body.appendChild(shadowContainer);
+
+  // 下方空间不够就翻到输入框上方，别把菜单顶到屏幕外
+  try {
+    const mh = menu.getBoundingClientRect().height;
+    if (mh > 0 && rect.bottom + mh + 16 > window.innerHeight && rect.top - mh - 8 > 0) {
+      shadowContainer.style.top = `${window.scrollY + rect.top - mh - 8}px`;
+    }
+  } catch (e) { /* 量不到就不翻，保持原位 */ }
 }
 
 function fillCredentials(cred) {
   if (!activeInput) return;
-  const form = activeInput.closest('form');
+  // 与保存侧共用同一套容器判定，兼容「没有 <form> 的登录框」
+  const scope = resolveScope(activeInput);
   let userInp = null, passInp = null;
-  
-  if (form) {
-    userInp = form.querySelector('input[type="text"], input[type="email"]');
-    passInp = form.querySelector('input[type="password"]');
-  } else {
-    if (activeInput.type === 'password') passInp = activeInput;
-    else userInp = activeInput;
+
+  if (scope && scope.querySelector) {
+    userInp = scope.querySelector('input[type="text"], input[type="email"], input[type="tel"]');
+    passInp = scope.querySelector('input[type="password"]');
   }
-  
+  if (!userInp && activeInput.type !== 'password') userInp = activeInput;
+  if (!passInp && activeInput.type === 'password') passInp = activeInput;
+
   if (userInp && cred.username) {
     userInp.value = cred.username;
+    markFilled(userInp);
     dispatchEvents(userInp);
-    userInp.style.boxShadow = '0 0 0 2px #3b82f6 inset';
   }
   if (passInp && cred.password) {
     passInp.value = cred.password;
+    markFilled(passInp);
     dispatchEvents(passInp);
-    passInp.style.boxShadow = '0 0 0 2px #3b82f6 inset';
   }
+  // 是扩展填的，本次登录不应再提示「保存密码」
+  lastCapture = { hash: credHash({ username: cred.username, password: cred.password }), at: Date.now() };
+  clearPending();
+}
+
+// 标记字段为「扩展填充」，用户自己改动时在 onFieldUserEdit 里清掉
+function markFilled(el) {
+  try {
+    el.dataset.lpFilled = '1';
+    el.style.boxShadow = '0 0 0 2px #3b82f6 inset';
+  } catch (e) { /* ignore */ }
 }
 
 function dispatchEvents(element) {
@@ -396,31 +551,516 @@ function handleClickOutside(e) {
   if (shadowContainer && e.target !== activeInput) removeMenu();
 }
 
-initAutofill();
+// ================= 启用/停用控制 =================
+function startExtension() {
+  initAutofill();
+  // 保存捕获：四路触发 + 离场兜底，见下方「保存密码」
+  document.addEventListener("submit", onSaveSubmitCapture, true);
+  document.addEventListener("click", onSaveClickCapture, true);
+  document.addEventListener("keydown", onSaveKeyCapture, true);
+  document.addEventListener("change", onSaveChangeCapture, true);
+  document.addEventListener("input", onFieldUserEdit, true);
+  window.addEventListener("pagehide", flushPendingSave, true);
+  // 从后台标签切回来：之前因为不可见而压住的保存提示，这时候补弹
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (promptTimer) return;                      // 已有待执行的提示
+    if (Date.now() - lastOfferAt < 3000) return;  // 刚弹过，防抖
+    const pending = peekPending();
+    if (!pending || isHandled(credHash(pending))) return;
+    if (pending.offeredAt && Date.now() - pending.offeredAt < 30000) return; // 30 秒内刚提示过
+    setTimeout(() => offerSave(pending), 300);
+  });
+  window.addEventListener("beforeunload", flushPendingSave, true);
+  // 升级/重开后，之前留下的暂存也要点亮角标，否则用户不知道还有账号没存
+  if (peekPending()) notifyPending(true);
+  schedulePendingResume();
+}
 
-// ================= Auto-Save (Silent) =================
-document.addEventListener("submit", (e) => {
+function stopExtension() {
+  document.removeEventListener("focusin", handleFocus);
+  document.removeEventListener("click", handleClickOutside);
+  document.removeEventListener("submit", onSaveSubmitCapture, true);
+  document.removeEventListener("click", onSaveClickCapture, true);
+  document.removeEventListener("keydown", onSaveKeyCapture, true);
+  document.removeEventListener("change", onSaveChangeCapture, true);
+  document.removeEventListener("input", onFieldUserEdit, true);
+  window.removeEventListener("pagehide", flushPendingSave, true);
+  window.removeEventListener("beforeunload", flushPendingSave, true);
+  removeMenu();
+  credentialsCache = null;
+}
+
+// ================= 保存密码 =================
+//
+// 为什么这么做：坚果云这类站点是「服务端 POST 表单」——点登录后页面立刻跳转，
+// 旧实现在 submit 里先异步问桌面端要列表、再弹确认框，等结果回来页面已经在卸载，
+// 弹窗自然永远看不到（注册页多步流程更糟）。所以改成：
+//
+//   1. 立即抓取账号/密码，同步写进 sessionStorage（同源跳转后仍存活）；
+//   2. 页面没跳走（AJAX 登录）→ 600ms 后原地弹确认；
+//   3. 页面跳走了 → 目标页加载时读取暂存并弹确认；
+//   4. 桌面端未解锁/未连接时明确提示，并把暂存留住，下次进入该站点再试。
+
+const PENDING_KEY = "lp_pending_save_v1";
+const HANDLED_KEY = "lp_handled_saves_v1";
+const PENDING_TTL = 10 * 60 * 1000;   // 暂存有效期 10 分钟
+const RE_OFFER_GAP = 2 * 60 * 1000;   // 同一份暂存至少间隔 2 分钟才重复弹
+
+let promptTimer = null;
+let lastOfferAt = 0;   // 上次真正弹出保存提示的时间
+let lastOfferHash = ""; // 上次提示过的凭据指纹，用于挡住同一份凭据的重复提示
+let lastOfferedHash = ""; // 最近一次真正弹出确认框的凭据指纹
+let lastOfferedAt = 0;
+let navigateGuard = false;
+let lastCapture = null;               // { hash, at }
+
+function getHost(rawUrl) {
+  if (!rawUrl) return "";
+  try {
+    const u = new URL(rawUrl.indexOf("://") === -1 ? "https://" + rawUrl : rawUrl);
+    return u.hostname;
+  } catch (e) {
+    return "";
+  }
+}
+
+function escapeHtml(str) {
+  return (str || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+/* ---------- 凭据抓取 ---------- */
+
+function isVisible(el) {
+  if (!el) return false;
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+  const st = window.getComputedStyle(el);
+  return st.visibility !== "hidden" && st.display !== "none";
+}
+
+function isFilledByUs(el) {
+  return el.dataset.lpFilled === "1" || (el.style.boxShadow || "").includes("#3b82f6");
+}
+
+// 账号框判定：密码框之前最近的、有值的可见文本输入
+function guessUsername(passwordEl, scope) {
+  let best = null;
+  // 用 IDL 属性 el.type：没写 type 的 input 取到的已经是 "text"。
+  // 之前用属性选择器 input[type="text"]，把 <input name="username"> 这类默认文本框整个漏掉，
+  // 结果路由器那类页面存进去的条目「账号: 无账号名」——也正是本次报障页面的写法。
+  const all = scope.querySelectorAll("input");
+  for (const el of all) {
+    const t = (el.type || "text").toLowerCase();
+    if (t !== "text" && t !== "email" && t !== "tel") continue;
+    if (el.disabled || el.readOnly) continue;
+    if (!el.value || !el.value.trim()) continue;
+    if (!isVisible(el)) continue;
+    // passwordEl 出现在 el 之后 → el 在密码框前面
+    if (el.compareDocumentPosition(passwordEl) & Node.DOCUMENT_POSITION_FOLLOWING) best = el;
+  }
+  return best ? best.value.trim() : "";
+}
+
+// 找到包含密码框的容器：优先 form，其次最近的祖先，最后整页
+function resolveScope(startEl) {
+  if (startEl && startEl.closest) {
+    const form = startEl.closest("form");
+    if (form) return form;
+    let node = startEl;
+    for (let i = 0; i < 8 && node && node !== document.body; i++) {
+      if (node.querySelector && node.querySelector('input[type="password"]')) return node;
+      node = node.parentElement;
+    }
+  }
+  return document;
+}
+
+function collectCredential(sourceEl) {
+  const scope = resolveScope(sourceEl);
+  const passwords = Array.from(scope.querySelectorAll('input[type="password"]'))
+    .filter(p => p.value && !isFilledByUs(p));
+  if (passwords.length === 0) return null;
+
+  const passEl = passwords[0];
+  const username = guessUsername(passEl, scope) || guessUsername(passEl, document);
+
+  return {
+    username,
+    password: passEl.value,
+    url: location.href,
+    title: document.title || domain,
+    host: location.hostname,
+  };
+}
+
+function credHash(cred) {
+  const s = (cred.username || "") + "\u0000" + (cred.password || "");
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+/* ---------- sessionStorage 暂存（跨 POST 跳转存活） ---------- */
+
+function stashPending(cred) {
+  try {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ ...cred, at: Date.now() }));
+  } catch (e) { /* 隐私模式等场景忽略 */ }
+}
+
+// 让工具栏图标带上角标：页面里的弹窗会被站点样式/整页重绘干掉，
+// 角标是页面之外唯一稳定的提示，用户点开弹窗就能补救。
+function notifyPending(has) {
+  try {
+    chrome.runtime.sendMessage({ type: "PENDING_STATE", has: !!has });
+  } catch (e) { /* 上下文失效忽略 */ }
+}
+
+function peekPending() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (!p || !p.password) return null;
+    if (Date.now() - (p.at || 0) > PENDING_TTL) { sessionStorage.removeItem(PENDING_KEY); return null; }
+    if (p.host && p.host !== location.hostname) return null;  // 跨站跳转不归这个页面管
+    return p;
+  } catch (e) {
+    return null;
+  }
+}
+
+function clearPending() {
+  try { sessionStorage.removeItem(PENDING_KEY); } catch (e) { /* ignore */ }
+  notifyPending(false);
+}
+
+function markPendingOffered() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    p.offeredAt = Date.now();
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify(p));
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------- 已处理记录（避免同一次登录反复弹） ---------- */
+
+function handledList() {
+  try { return JSON.parse(sessionStorage.getItem(HANDLED_KEY) || "[]"); } catch (e) { return []; }
+}
+
+function isHandled(hash) {
+  return handledList().indexOf(hash) !== -1;
+}
+
+function markHandled(hash) {
+  try {
+    const list = handledList().filter(h => h !== hash);
+    list.push(hash);
+    sessionStorage.setItem(HANDLED_KEY, JSON.stringify(list.slice(-20)));
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------- 捕获入口 ---------- */
+
+function captureCredential(sourceEl, opts = {}) {
+  if (!extensionEnabled) return;
+
+  const cred = collectCredential(sourceEl);
+  if (!cred) return;
+
+  const hash = credHash(cred);
+  if (lastCapture && lastCapture.hash === hash && Date.now() - lastCapture.at < 3000) {
+    // 同一个凭据刚被抓过一次（多数是 blur 的静默捕获先到），
+    // 但这次是非静默触发（点了登录按钮/回车），补一次提示：
+    // 否则静默那次会把真正的提交流程吃掉，用户永远看不到确认框。
+    if (!opts.silent && !promptTimer) schedulePrompt(cred);
+    return;
+  }
+  lastCapture = { hash, at: Date.now() };
+
+  // 先落盘再弹窗：即使页面马上跳走也不会丢
+  stashPending(cred);
+  notifyPending(true);
+
+  if (opts.silent) return;
+  schedulePrompt(cred);
+}
+
+function schedulePrompt(cred) {
+  if (promptTimer) clearTimeout(promptTimer);
+  promptTimer = setTimeout(() => {
+    promptTimer = null;
+    if (navigateGuard || document.visibilityState === "hidden") return;  // 已跳走，交给目标页
+    offerSave(cred);
+  }, 600);
+}
+
+function onSaveSubmitCapture(e) {
   const form = e.target;
-  const passwordInput = form.querySelector('input[type="password"]');
-  
-  if (passwordInput && passwordInput.value && !passwordInput.style.boxShadow.includes('#3b82f6')) {
-    const textInputs = form.querySelectorAll('input[type="text"], input[type="email"]');
-    const username = textInputs.length > 0 ? textInputs[0].value : "";
-    
-    const newCred = {
-      id: crypto.randomUUID(),
-      title: document.title || domain,
-      url: window.location.href,
-      username: username,
-      password: passwordInput.value,
-      type: "password"
-    };
-    
-    chrome.runtime.sendMessage({ type: "SAVE_PASSWORD", payload: newCred }, (res) => {
-      // 即使页面跳转，如果 content_script 还活着，会执行这里
-      if (res && res.success) {
-        showToast("✅ LocalPass: 已自动记录此账号", 3000);
+  if (!form || form.tagName !== "FORM") return;
+  captureCredential(form);
+}
+
+function onSaveClickCapture(e) {
+  if (!extensionEnabled) return;
+  const t = e.target;
+  if (!t || t.nodeType !== 1) return;
+
+  // 路由器 / 内网后台的「登录」经常不是 <button>，而是 <div class="login-btn">、
+  // <img src="login.gif" onclick="...">、<input type="image">。旧选择器只认
+  // button/submit/role/a/.btn，这些写法一律漏掉 —— 点登录后既没提示也没入库。
+  const btn = t.closest('button, input[type="submit"], input[type="image"], input[type="button"], [role="button"], a, .btn, .button, [class*="btn"], [class*="button"], [class*="login"], [class*="submit"], [id*="login"], [id*="submit"]');
+  if (!btn) return;
+
+  const label = (btn.innerText || btn.value || btn.getAttribute("aria-label") || btn.getAttribute("title") || "").trim();
+  const isSubmitBtn = btn.type === "submit" || btn.type === "image";
+  // 只认「登录/注册/下一步」这类文案或真正的 submit 按钮，避免点「显示密码」也触发
+  const looksLikeSubmit = /登录|登陆|注册|创建账号|完成注册|提交|下一步|确定|sign\s?in|log\s?in|sign\s?up|signup|register|submit|continue/i.test(label);
+  const classHint = /btn|button|login|submit|signin|logon/i.test(String(btn.className || "")) || /login|submit/i.test(String(btn.id || ""));
+  if (!isSubmitBtn && !looksLikeSubmit && !classHint) return;
+
+  // 真表单里的提交按钮：先静默暂存，提示交给 submit 事件。
+  // 这样坚果云那种「点登录 → 先弹图形验证码 → 通过才真正提交」的流程不会在验证码阶段就提示，
+  // 也避免验证码输错/取消时给一个根本没登录成功的密码弹「保存」。
+  const inForm = !!btn.closest('form');
+  captureCredential(btn, { silent: inForm && isSubmitBtn });
+}
+
+function onSaveKeyCapture(e) {
+  if (!extensionEnabled) return;
+  if (e.key !== "Enter" || e.isComposing) return;
+  const t = e.target;
+  if (!t || t.tagName !== "INPUT") return;
+  const type = (t.type || "").toLowerCase();
+  if (type !== "password" && type !== "text" && type !== "email" && type !== "tel") return;
+  captureCredential(t);
+}
+
+// 字段失焦/变更时静默记一份，供 pagehide 兜底使用
+function onSaveChangeCapture(e) {
+  const t = e.target;
+  if (!t || t.tagName !== "INPUT" || (t.type || "").toLowerCase() !== "password") return;
+  captureCredential(t, { silent: true });
+}
+
+// 用户在自动填充过的密码框里自己改过内容 → 视为新凭据，允许保存
+function onFieldUserEdit(e) {
+  const t = e.target;
+  if (!t || t.tagName !== "INPUT") return;
+  if (!e.isTrusted) return;
+  if (t.dataset.lpFilled === "1") {
+    delete t.dataset.lpFilled;
+    t.style.boxShadow = "";
+  }
+}
+
+function flushPendingSave() {
+  navigateGuard = true;
+  captureCredential(document.activeElement, { silent: true });
+}
+
+/* ---------- 提示与落库 ---------- */
+
+function findExistingCred(list, username) {
+  const u = (username || "").toLowerCase();
+  if (!u) return null;  // 没有账号名时不判重，避免把别人的条目当成本账号
+  return (list || []).find(c =>
+    c.type === "password" &&
+    (c.username || "").toLowerCase() === u &&
+    getHost(c.url).toLowerCase() === domain.toLowerCase()
+  ) || null;
+}
+
+function offerSave(cred) {
+  const hash = credHash(cred);
+  if (isHandled(hash)) { clearPending(); return; }
+  // 同一份凭据 5 秒内只弹一张卡：blur 静默捕获、点击、pagehide 三条路都会走到这里，
+  // 不挡的话右栏会叠出两张一模一样的确认框。
+  if (hash === lastOfferedHash && Date.now() - lastOfferedAt < 5000) return;
+  lastOfferedHash = hash;
+  lastOfferedAt = Date.now();
+
+  // 后台标签页弹窗用户看不见，只会留下一次 Fetch 记录。
+  // 先留着 pending，等页面可见时由 visibilitychange 重新提示。
+  if (document.visibilityState === 'hidden') return;
+  lastOfferAt = Date.now();
+
+  try {
+    chrome.runtime.sendMessage({ type: "FETCH_PASSWORDS", domain: domain }, (res) => {
+      const failed = chrome.runtime.lastError || !res;
+      if (failed) {
+        // 暂存留着：等桌面端启动/解锁后再次进入该站点还能保存
+        showToast("⚠️ LocalPass 桌面端未连接，暂未保存（已暂存 10 分钟）", 4000);
+        return;
+      }
+      if (!res.success) {
+        const locked = /locked|未解锁/i.test(res.error || "");
+        showToast(locked ? "🔒 LocalPass 已锁定，解锁后再登录一次即可保存" : "⚠️ 无法读取密码库，暂未保存", 4000);
+        return;
+      }
+
+      const existing = findExistingCred(res.data, cred.username);
+      if (existing && existing.password === cred.password) {
+        clearPending();
+        markHandled(hash);
+        showToast("ℹ️ LocalPass: 该账号已保存，跳过", 2500);
+        return;
+      }
+
+      const isUpdate = !!existing;
+      showConfirmDialog(
+        isUpdate ? "更新密码" : "保存密码",
+        isUpdate
+          ? `该账号已存在，是否用本次输入的密码更新？<br/>账号: <b>${escapeHtml(cred.username) || '无账号名'}</b><br/>站点: <b>${escapeHtml(domain)}</b>`
+          : `LocalPass 是否保存此账号？<br/>账号: <b>${escapeHtml(cred.username) || '无账号名'}</b><br/>站点: <b>${escapeHtml(domain)}</b>`,
+        () => saveCredential(cred, hash),
+        () => {
+          clearPending();
+          markHandled(hash);  // 用户明确拒绝，本次会话不再打扰
+          showToast("已取消保存", 2000);
+        },
+        {
+          // 10 秒倒计时后自动收起（标题栏有剩余秒数，不是静悄悄消失）。
+          // 收起 ≠ 放弃：暂存与角标都还在，点开图标仍能补存。
+          timeoutMs: 10000,
+        }
+      );
+    });
+  } catch (err) {
+    // 扩展被更新/重载后旧脚本上下文会失效
+    showToast("⚠️ 扩展上下文已失效，请刷新页面", 3000);
+  }
+}
+
+function saveCredential(cred, hash) {
+  const payload = {
+    id: crypto.randomUUID(),
+    title: cred.title || domain,
+    url: cred.url || location.href,
+    username: cred.username,
+    password: cred.password,
+    type: "password",
+  };
+
+  try {
+    chrome.runtime.sendMessage({ type: "SAVE_PASSWORD", payload }, (saveRes) => {
+      const lastErr = chrome.runtime.lastError && chrome.runtime.lastError.message;
+      if (saveRes && saveRes.success && !saveRes.offline) {
+        clearPending();
+        markHandled(hash);
+        showToast("✅ LocalPass: 已保存此账号", 3000);
+      } else if (saveRes && saveRes.success && saveRes.offline) {
+        // 暂存 ≠ 已写入：明确告诉用户还没进库，以及为什么
+        clearPending();
+        markHandled(hash);
+        showToast("🕓 LocalPass: 已暂存（" + (saveRes.reason || "桌面端暂不可用") + "），恢复后自动写入", 4500);
+      } else {
+        // 保存失败不清暂存，允许稍后重试
+        const why = (saveRes && saveRes.error) || lastErr || "未收到桌面端响应";
+        showToast("❌ LocalPass: 保存失败（" + why + "）", 6000);
       }
     });
+  } catch (err) {
+    showToast("⚠️ 扩展上下文已失效，请刷新页面", 3000);
+  }
+}
+
+/* ---------- 页面加载后续弹（POST 跳转后的那一页） ---------- */
+
+function schedulePendingResume() {
+  // 等页面渲染稳定再弹，避免和站点自己的登录跳转动画打架
+  setTimeout(() => {
+    if (!extensionEnabled) return;
+    const pending = peekPending();
+    if (!pending) return;
+    // 每次页面加载都允许提示一次：内网后台点登录后整页重载，
+    // 若上一次提示被站点重绘吃掉，靠 offeredAt 压制就永远等不到下一次。
+    if (pending.offeredAt && Date.now() - pending.offeredAt < 5000) return;
+    if (isHandled(credHash(pending))) { clearPending(); return; }
+    markPendingOffered();
+    offerSave(pending);
+  }, 900);
+}
+
+// ================= 启动 =================
+chrome.storage.local.get("lp_enabled", (r) => {
+  if (r.lp_enabled === false) {
+    extensionEnabled = false;
+    stopExtension();
   }
 });
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.lp_enabled) return;
+  const on = changes.lp_enabled.newValue !== false;
+  if (on === extensionEnabled) return;
+  extensionEnabled = on;
+  if (on) startExtension();
+  else stopExtension();
+});
+
+startExtension();
+
+// 诊断：弹窗里点「诊断当前页面」时回报本页的捕获状态。
+// 之前只能靠猜「到底有没有注入、有没有抓到、是不是被别的副本抢了」，一句话就能问清。
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (!msg || msg.type !== "LP_DIAG") return;
+  const pw = document.querySelectorAll('input[type="password"]');
+  const first = pw[0];
+  const scope = first ? resolveScope(first) : document;
+  respond({
+    injected: true,
+    frame: window.top === window.self ? "top" : "iframe",
+    host: location.hostname,
+    href: location.href.slice(0, 120),
+    enabled: extensionEnabled,
+    passwordFields: pw.length,
+    filledPassword: Array.from(pw).filter(el => el.value).length,
+    forms: document.forms.length,
+    lastCaptureAgo: lastCapture ? Date.now() - lastCapture.at : null,
+    pending: !!peekPending(),
+    scopeTag: scope === document ? "document" : (scope.tagName || "?"),
+  });
+  return true;
+});
+
+// 弹窗补救：登录后页面里密码框被清空（内网后台基本都是整页重载），
+// 现场只剩 sessionStorage 里这份暂存 —— 让弹窗能取走它并写入。
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (!msg || msg.type !== "LP_TAKE_PENDING") return;
+  const pending = peekPending();
+  respond(pending ? { cred: pending, host: location.hostname } : null);
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (!msg || msg.type !== "LP_CLEAR_PENDING") return;
+  clearPending();
+  respond({ ok: true });
+  return true;
+});
+
+// 子框架（登录表单在 iframe 里）抓到的凭据经后台转过来，由顶层统一弹确认框：
+// 只有顶层知道整页是否可见，也才不会把卡片画在一个 200×80 的小框里。
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (!msg || msg.type !== "FRAME_CRED") return;
+  if (!extensionEnabled || !msg.cred || !msg.cred.password) return;
+  const h = credHash(msg.cred);
+  if (isHandled(h)) return;
+  // 同一份凭据 15 秒内只提示一次：submit 与 pagehide 可能各转一次
+  if (h === lastOfferHash && Date.now() - lastOfferAt < 15000) return;
+  lastOfferHash = h;
+  if (document.visibilityState === "hidden") {
+    stashPending(msg.cred);
+    return;
+  }
+  offerSave(msg.cred);
+});
+
+} // 顶层框架分支结束

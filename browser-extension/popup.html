@@ -39,11 +39,140 @@
     .status-text {
       font-weight: 500;
     }
+    .toggle-container {
+      background: white;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+      margin-top: 12px;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 40px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: #cbd5e1;
+      border-radius: 22px;
+      transition: background 0.2s;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      height: 16px;
+      width: 16px;
+      left: 3px;
+      bottom: 3px;
+      background: white;
+      border-radius: 50%;
+      transition: transform 0.2s;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    }
+    .switch input:checked + .slider {
+      background: #10b981;
+    }
+    .switch input:checked + .slider::before {
+      transform: translateX(18px);
+    }
+    .token-container {
+      background: white;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+      margin-top: 12px;
+    }
+    .token-container input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      margin-top: 6px;
+    }
+    .token-container button {
+      margin-top: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: white;
+      background: #2563eb;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .token-container button:hover { background: #1d4ed8; }
+    /* 已配对状态：只显示脱敏值，完整令牌不回显到 DOM */
+    .token-masked {
+      margin-top: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: .5px;
+      color: #0f172a;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+    }
+    .token-container button.secondary {
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+    }
+    .token-container button.secondary:hover { background: #e2e8f0; }
+    /* 同步队列状态：让「没写进库」这件事在界面上可见，而不是只留一行绿字 */
+    .sync-container {
+      margin-top: 12px;
+      background: white;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+      color: #334155;
+    }
+    .sync-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .sync-err {
+      margin-top: 6px;
+      color: #b91c1c;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .sync-container button {
+      margin-top: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .sync-container button:hover { background: #e2e8f0; }
   </style>
 </head>
 <body>
   <div class="header">
-    <div style="font-size: 28px;">🛡️</div>
+    <img src="icons/48.png" alt="LocalPass" width="32" height="32" style="border-radius: 8px;"> 
     <div style="font-weight: 700; font-size: 18px; color: #1e293b;">LocalPass</div>
   </div>
   
@@ -54,10 +183,73 @@
     </div>
     
     <p style="font-size: 12px; color: #64748b; margin: 0; line-height: 1.5;" id="desc-text">
-      LocalPass 能够自动在网页中填充您的密码，并静默拦截新密码保存。请确保您的桌面客户端正在运行并处于解锁状态。
+      LocalPass 在保存新密码前会请求您确认，已保存过的账号不会重复保存。请确保您的桌面客户端正在运行并处于解锁状态。
     </p>
   </div>
+
+  <div class="toggle-container">
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+      <div style="flex: 1;">
+        <div style="font-weight: 600; font-size: 14px; color: #1e293b;">启用 LocalPass</div>
+        <div style="font-size: 12px; color: #64748b; margin-top: 2px;">关闭后停止自动填充、保存与 Passkey 拦截</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="enable-toggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+  </div>
   
+  <div class="token-container">
+    <div style="font-weight: 600; font-size: 14px; color: #1e293b;">配对令牌</div>
+    <div style="font-size: 12px; color: #64748b; margin-top: 2px;">
+      桌面端「浏览器插件」页点「复制到剪贴板」，再粘贴到这里。令牌只用于发请求，界面不再回显。
+    </div>
+
+    <div id="token-paired" style="display: none;">
+      <div id="token-state" class="token-masked">已配对（令牌不在界面显示）</div>
+      <button id="token-change" class="secondary">更换令牌</button>
+    </div>
+
+    <div id="token-editor" style="display: none;">
+      <input id="token-input" type="text" placeholder="粘贴 48 位令牌" autocomplete="off" spellcheck="false">
+      <button id="token-save">保存令牌</button>
+      <button id="token-cancel" class="secondary" style="display: none;">取消</button>
+    </div>
+
+    <div id="token-hint" style="font-size: 11.5px; color: #64748b; margin-top: 6px;"></div>
+    <div id="ext-version" style="font-size: 11px; color: #94a3b8; margin-top: 8px;"></div>
+  </div>
+
+  <div id="sync-container" class="sync-container" style="display: none;">
+    <div class="sync-line">
+      <span>待写入桌面端的暂存</span>
+      <b id="queue-count">0</b>
+    </div>
+    <div id="sync-error" class="sync-err" style="display: none;"></div>
+    <button id="sync-now">立即重试</button>
+  </div>
+
+  <!-- 手动兜底：页面上的保存提示可能被站点样式/切标签挡住，这里点两下就能存 -->
+  <div class="sync-container" style="display: block;">
+    <div class="sync-line">
+      <span style="font-weight: 600; color: #1e293b;">保存当前页面账号</span>
+    </div>
+    <div style="margin-top: 2px; font-size: 12px; color: #64748b;">
+      读取这个标签页里已填写的账号密码，写入 LocalPass。页面上的保存提示没出现时用这个。
+    </div>
+    <button id="save-page">保存到 LocalPass</button>
+    <div id="save-page-hint" class="sync-err" style="display: none;"></div>
+
+    <!-- 排查工具：一条命令跑完，把结果贴给作者即可定位「为什么这个站点存不进去」 -->
+    <details id="diag-box" style="margin-top: 10px;">
+      <summary style="cursor: pointer; font-size: 12px; color: #64748b;">这个站点为什么没存上？</summary>
+      <button id="diag-run" class="secondary" style="margin-top: 8px;">诊断当前页面</button>
+      <button id="diag-copy" class="secondary" style="margin-top: 8px; display: none;">复制诊断结果</button>
+      <pre id="diag-out" style="display: none; margin-top: 8px; max-height: 200px; overflow: auto; background: #0f172a; color: #e2e8f0; font-size: 11px; line-height: 1.5; padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all;"></pre>
+    </details>
+  </div>
+
   <script src="popup.js"></script>
 </body>
 </html>

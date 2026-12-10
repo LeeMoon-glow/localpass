@@ -94,11 +94,11 @@ func safeGet(row []string, idx int) string {
 // mapRowToItem converts a CSV row to a PasswordItem.
 // Returns (item, shouldSkip, skipReason).
 func mapRowToItem(header, row []string) (*PasswordItem, bool, string) {
-	titleIdx    := findCol(header, "name", "title", "login_name")
-	urlIdx      := findCol(header, "url", "login_uri", "website", "formactionorigin")
+	titleIdx := findCol(header, "name", "title", "login_name")
+	urlIdx := findCol(header, "url", "login_uri", "website", "formactionorigin")
 	usernameIdx := findCol(header, "username", "login_username", "user name")
 	passwordIdx := findCol(header, "password", "login_password")
-	notesIdx    := findCol(header, "notes", "comment", "note")
+	notesIdx := findCol(header, "notes", "comment", "note")
 
 	pass := safeGet(row, passwordIdx)
 	if pass == "" {

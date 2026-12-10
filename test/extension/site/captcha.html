@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>坚果云 - 验证码登录</title></head>
+<body>
+  <form id="login_form" method="POST" action="/d/login">
+    <input type="email" id="login_email">
+    <input type="password" id="login_password">
+    <button id="login-button" type="submit">登录</button>
+  </form>
+  <div id="captcha-overlay" style="position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:9999">图形验证码</div>
+  <script>
+    document.getElementById('login_form').addEventListener('submit', function (e) {
+      e.preventDefault();  // 站点拦下，等验证码
+    });
+  </script>
+</body></html>

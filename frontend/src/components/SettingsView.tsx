@@ -1,6 +1,36 @@
-import { useState, useEffect } from 'react';
-import { GetVaultInfo, RevealInFinder, Lock, GetAutoLockMinutes, SetAutoLockMinutes, ExportCSV, IsBiometricSupported, GetEnableBiometrics, SetEnableBiometrics, GetEnableAuditLog, SetEnableAuditLog } from '../../wailsjs/go/main/App';
-import './SettingsView.css';
+import { useEffect, useState } from 'react';
+import {
+  GetVaultInfo,
+  RevealInFinder,
+  Lock,
+  GetAutoLockMinutes,
+  SetAutoLockMinutes,
+  ExportCSV,
+  IsBiometricSupported,
+  GetEnableBiometrics,
+  SetEnableBiometrics,
+  GetEnableAuditLog,
+  SetEnableAuditLog,
+  SelectVaultDirectory,
+  SetVaultPath,
+  ClearFaviconCache,
+  GetServiceStatus,
+  GetKeepInBackground,
+  SetKeepInBackground,
+  GetAutoStart,
+  SetAutoStart,
+  EnterServiceMode,
+  ExitServiceMode,
+  QuitApp,
+  GetVaultSecurityInfo,
+  ChangeMasterPassword,
+  GenerateRecoveryCode,
+  RemoveRecoveryCode,
+} from '../../wailsjs/go/main/App';
+import type { main } from '../../wailsjs/go/models';
+import { Icon } from './icons';
+import { Dialog, Switch, useToast } from './ui';
+import { faviconEnabled, refreshFavicons, setFaviconEnabled } from './Favicon';
 
 interface VaultInfo {
   path: string;
@@ -9,297 +39,717 @@ interface VaultInfo {
   exists: boolean;
 }
 
-export default function SettingsView() {
+/** 后台服务运行时长：秒 → 人类可读 */
+function humanDuration(seconds: number): string {
+  if (!seconds || seconds < 60) return `${Math.max(0, Math.round(seconds))} 秒`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分 ${Math.round(seconds) % 60} 秒`;
+  return `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds / 60) % 60} 分`;
+}
+
+export default function SettingsView({ onNavigate }: { onNavigate: (v: string) => void }) {
+  const toast = useToast();
   const [info, setInfo] = useState<VaultInfo | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [revealed, setRevealed] = useState(false);
-  const [autoLockMinutes, setAutoLockMinutesState] = useState<number>(5);
-  const [biometricSupported, setBiometricSupported] = useState(false);
-  const [biometricEnabled, setBiometricEnabled] = useState(false);
-  const [auditLogEnabled, setAuditLogEnabled] = useState(false);
-  const [showExportConfirm, setShowExportConfirm] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [autoLock, setAutoLock] = useState(5);
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioEnabled, setBioEnabled] = useState(false);
+  const [auditEnabled, setAuditEnabled] = useState(false);
+  const [faviconsOn, setFaviconsOn] = useState(() => faviconEnabled());
 
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportPw, setExportPw] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [newDir, setNewDir] = useState('');
+  const [moving, setMoving] = useState(false);
+
+  const [svc, setSvc] = useState<main.ServiceStatus | null>(null);
+  const [resident, setResident] = useState(true);
+  const [autoStart, setAutoStartOn] = useState(false);
+  const [quitOpen, setQuitOpen] = useState(false);
+  const [enterSvcOpen, setEnterSvcOpen] = useState(false);
+  const [exitSvcOpen, setExitSvcOpen] = useState(false);
+  const [svcBusy, setSvcBusy] = useState(false);
+  const [sec, setSec] = useState<main.VaultSecurityInfo | null>(null);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [oldPw, setOldPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [newPw2, setNewPw2] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [codeOpen, setCodeOpen] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recRemoveOpen, setRecRemoveOpen] = useState(false);
+  const [recBusy, setRecBusy] = useState(false);
+
+  /* 后台服务状态是实时量（进程在别处跑、扩展在发请求），页面停留期间轮询刷新 */
   useEffect(() => {
-    GetVaultInfo().then((v) => setInfo(v as VaultInfo));
-    GetAutoLockMinutes().then(setAutoLockMinutesState);
-    
-    IsBiometricSupported().then(supported => {
-      setBiometricSupported(supported);
-      if (supported) {
-        GetEnableBiometrics().then(setBiometricEnabled);
-      }
-    });
-
-    GetEnableAuditLog().then(setAuditLogEnabled);
+    let alive = true;
+    const tick = () => {
+      GetServiceStatus()
+        .then((s) => { if (alive) setSvc(s); })
+        .catch(() => {});
+    };
+    tick();
+    const timer = window.setInterval(tick, 5000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
-  const handleCopyPath = async () => {
-    if (!info) return;
-    await navigator.clipboard.writeText(info.path);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  useEffect(() => {
+    GetKeepInBackground().then(setResident).catch(() => {});
+    GetAutoStart().then(setAutoStartOn).catch(() => {});
+    GetVaultSecurityInfo().then((v) => setSec(v as main.VaultSecurityInfo)).catch(() => {});
+  }, []);
 
-  const handleReveal = async () => {
-    await RevealInFinder();
-    setRevealed(true);
-    setTimeout(() => setRevealed(false), 2000);
-  };
+  useEffect(() => {
+    GetVaultInfo().then((v) => setInfo(v as VaultInfo)).catch(() => {});
+    GetAutoLockMinutes().then(setAutoLock).catch(() => {});
+    GetEnableAuditLog().then(setAuditEnabled).catch(() => {});
+    IsBiometricSupported().then((ok) => {
+      setBioSupported(ok);
+      if (ok) GetEnableBiometrics().then(setBioEnabled).catch(() => {});
+    }).catch(() => {});
+  }, []);
 
-  const handleLock = async () => {
+  const lockNow = async () => {
     await Lock();
     window.location.reload();
   };
 
-  const handleChangeLockTime = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const val = parseInt(e.target.value, 10);
-    await SetAutoLockMinutes(val);
-    setAutoLockMinutesState(val);
+  const copyPath = async () => {
+    if (!info) return;
+    await navigator.clipboard.writeText(info.path);
+    toast('路径已复制', 'success');
   };
 
-  const handleToggleBiometric = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const checked = e.target.checked;
-    await SetEnableBiometrics(checked);
-    setBiometricEnabled(checked);
-  };
-
-  const handleToggleAuditLog = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const checked = e.target.checked;
-    await SetEnableAuditLog(checked);
-    setAuditLogEnabled(checked);
-  };
-
-  const handleExportCSV = async () => {
-    setShowExportConfirm(true);
-  };
-
-  const confirmExport = async () => {
-    setShowExportConfirm(false);
+  const chooseDir = async () => {
     try {
-      const csvStr = await ExportCSV();
-      const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', 'localpass_export.csv');
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const dir = await SelectVaultDirectory();
+      if (dir) { setNewDir(dir); setMoveOpen(true); }
     } catch (err) {
-      console.error("Export failed:", err);
-      setErrorMessage("导出失败：" + String(err));
+      toast('选择目录失败：' + String(err), 'error');
     }
   };
 
+  const applyMove = async (moveData: boolean) => {
+    if (!newDir || moving) return;
+    setMoving(true);
+    try {
+      await SetVaultPath(newDir, moveData);
+      const v = await GetVaultInfo();
+      setInfo(v as VaultInfo);
+      setMoveOpen(false);
+      toast(moveData ? '密码库已移动' : '已复制到新位置', 'success');
+    } catch (err) {
+      toast('更改存储位置失败：' + String(err), 'error');
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  const doExport = async () => {
+    if (!exportPw) { toast('请输入主密码', 'error'); return; }
+    setExporting(true);
+    try {
+      const csv = await ExportCSV(exportPw);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'localpass_export.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportOpen(false);
+      setExportPw('');
+      toast('已导出 CSV，请妥善保管', 'success');
+    } catch (err) {
+      toast('导出失败：' + String(err), 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  /* 本地接口可能由后台进程提供：界面自己的 server 没起，也不算「未启动」 */
+  const listening = !!svc && (svc.running || svc.servicePid > 0);
+
   return (
-    <div className="view-container">
-      <div className="view-header">
-        <h2 style={{ fontSize: '1.5rem', fontWeight: 600 }}>设置</h2>
-      </div>
+    <div className="page">
+      <div className="page-inner">
+        <div className="page-head">
+          <div>
+            <h1>设置</h1>
+            <p className="page-desc">密码库位置、解锁策略与数据导出。</p>
+          </div>
+        </div>
 
-      <div className="settings-sections">
-
-        {/* ── Vault Storage ── */}
-        <section className="settings-section glass-panel">
-          <div className="section-header">
-            <span className="section-icon">🗄️</span>
+        {/* 存储位置 */}
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="database" size={15} /></div>
             <div>
-              <h3>密码库存储位置</h3>
-              <p className="section-desc">所有密码均以 AES-256-GCM 整体加密，仅以单个文件的形式存储在本地。</p>
+              <h3>密码库存储</h3>
+              <p>全部数据经 AES-256-GCM 加密后存为单个文件，仅保存在本机。</p>
             </div>
           </div>
 
-          <div className="info-grid">
-            <div className="info-row">
-              <span className="info-label">文件路径</span>
-              <div className="info-value-row">
-                <code className="path-code">{info?.path ?? '加载中…'}</code>
-                <button
-                  className="icon-action-btn"
-                  title={copied ? '已复制！' : '复制路径'}
-                  onClick={handleCopyPath}
-                >
-                  {copied ? '✔️' : '📋'}
-                </button>
-              </div>
-            </div>
-
-            <div className="info-row">
-              <span className="info-label">文件状态</span>
-              <span className="info-badge" style={{ background: info?.exists ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)', color: info?.exists ? '#10b981' : '#ef4444' }}>
-                {info?.exists ? '✅ 文件存在' : '⚠️ 文件不存在'}
+          <div className="kv">
+            <span className="kv-label">文件路径</span>
+            <span className="kv-value mono">{info?.path ?? '加载中…'}</span>
+            <button className="icon-btn sm" onClick={copyPath} title="复制路径" aria-label="复制路径">
+              <Icon name="copy" size={13} />
+            </button>
+          </div>
+          <div className="kv">
+            <span className="kv-label">文件状态</span>
+            <span className="kv-value">
+              <span className={`status-badge ${info?.exists ? 'ok' : 'err'}`}>
+                <Icon name={info?.exists ? 'check' : 'alert'} size={11} />
+                {info?.exists ? '文件存在' : '文件不存在'}
               </span>
-            </div>
-
-            <div className="info-row">
-              <span className="info-label">加密文件大小</span>
-              <span className="info-value">{info?.sizeHuman ?? '—'}</span>
-            </div>
+            </span>
+          </div>
+          <div className="kv">
+            <span className="kv-label">加密文件大小</span>
+            <span className="kv-value">{info?.sizeHuman ?? '—'}</span>
           </div>
 
-          <div className="section-actions">
-            <button className="reveal-btn" onClick={handleReveal}>
-              {revealed ? '✔️ 已在文件管理器中打开' : '📂 在文件管理器中显示'}
+          <div className="card-actions">
+            <button className="btn btn-secondary btn-sm" onClick={async () => { await RevealInFinder(); toast('已在文件管理器中定位'); }}>
+              <Icon name="folder" size={13} />在文件管理器中显示
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={chooseDir}>
+              <Icon name="refresh" size={13} />更改存储位置
             </button>
           </div>
         </section>
 
-        {/* ── Security ── */}
-        <section className="settings-section glass-panel">
-          <div className="section-header">
-            <span className="section-icon">🔐</span>
+        {/* 后台服务 */}
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="server" size={15} /></div>
             <div>
-              <h3>安全与隐私</h3>
-              <p className="section-desc">配置空闲锁定策略与密码库操作，或将所有数据解密导出。</p>
+              <h3>后台服务</h3>
+              <p>关掉窗口也能留在后台，浏览器扩展不用打开界面就能自动填充；两种运行方式可一键切换。</p>
             </div>
           </div>
-          
-          <div className="info-grid" style={{ marginBottom: '1.5rem' }}>
-            <div className="info-row">
-              <span className="info-label">空闲自动锁定</span>
-              <div className="info-value-row">
-                <select 
-                  value={autoLockMinutes} 
-                  onChange={handleChangeLockTime}
-                  style={{ background: 'rgba(0,0,0,0.2)', color: 'var(--text-primary)', border: '1px solid rgba(255,255,255,0.1)', padding: '0.4rem 0.8rem', borderRadius: '4px', outline: 'none' }}
-                >
-                  <option value={1}>1 分钟</option>
-                  <option value={5}>5 分钟</option>
-                  <option value={15}>15 分钟</option>
-                  <option value={30}>30 分钟</option>
-                  <option value={0}>永不自动锁定</option>
-                </select>
-              </div>
-            </div>
 
-            {biometricSupported && (
-              <div className="info-row" style={{ marginTop: '0.5rem' }}>
-                <span className="info-label">生物识别解锁 (Touch ID / Hello)</span>
-                <div className="info-value-row" style={{ display: 'flex', alignItems: 'center' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', gap: '0.5rem' }}>
-                    <input 
-                      type="checkbox" 
-                      checked={biometricEnabled}
-                      onChange={handleToggleBiometric}
-                      style={{ width: '16px', height: '16px', accentColor: '#10b981' }}
-                    />
-                    <span>允许使用指纹解锁密码库</span>
-                  </label>
-                </div>
-              </div>
+          <div className="kv">
+            <span className="kv-label">本地接口</span>
+            <span className="kv-value row-between">
+              <span className={`status-badge ${listening ? 'ok' : 'err'}`}>
+                <Icon name={listening ? 'check' : 'alert'} size={11} />
+                {listening ? '监听中' : '未启动'}
+              </span>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                {svc && svc.servicePid > 0 ? svc.serviceAddr || svc.addr : svc?.addr || '127.0.0.1:4848'}
+              </span>
+            </span>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">运行时长</span>
+            <span className="kv-value">
+              {svc?.running
+                ? `${humanDuration(svc.uptimeSeconds)} · 已处理 ${svc.requests} 次扩展请求`
+                : svc && svc.servicePid > 0
+                  ? '由后台进程提供，关掉界面不受影响'
+                  : '—'}
+            </span>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">运行方式</span>
+            <span className="kv-value">
+              {svc && svc.servicePid > 0
+                ? `服务模式 · 后台进程 pid ${svc.servicePid}`
+                : '界面模式 · 由当前窗口提供接口'}
+            </span>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">关窗后驻留</span>
+            <span className="kv-value row-between">
+              <Switch
+                checked={resident}
+                label="关闭窗口时最小化到 Dock / 任务栏，服务与自动填充保持可用"
+                onChange={async (v) => {
+                  await SetKeepInBackground(v);
+                  setResident(v);
+                  toast(v ? '关窗后将留在后台运行' : '关窗将直接退出应用', 'success');
+                }}
+              />
+            </span>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">开机自启</span>
+            <span className="kv-value row-between">
+              <Switch
+                checked={autoStart}
+                disabled={!!svc && !svc.autoStartSupport}
+                label={svc && !svc.autoStartSupport ? '当前平台不支持' : '登录时以服务模式静默启动（无窗口）'}
+                onChange={async (v) => {
+                  try {
+                    await SetAutoStart(v);
+                    setAutoStartOn(v);
+                    toast(v ? '已设置开机自启（服务模式）' : '已取消开机自启', 'success');
+                  } catch (err) {
+                    toast('设置失败：' + String(err), 'error');
+                    setAutoStartOn(!v);
+                  }
+                }}
+              />
+            </span>
+          </div>
+
+          {svc && svc.servicePid > 0 && (
+            <p className="form-hint" style={{ marginTop: 10, color: 'var(--warning)' }}>
+              后台进程正在使用这份密码库：在这里修改条目，可能和它内存里的状态互相覆盖。
+              建议先「停用服务模式」再编辑。
+            </p>
+          )}
+
+          <p className="form-hint" style={{ marginTop: 10 }}>
+            服务模式不加载界面，常驻内存约 20–40MB（界面进程约 150MB 以上），
+            关掉窗口不会影响浏览器扩展。切换时界面会自动关闭，从 Dock / 任务栏重新打开应用即可切回。
+          </p>
+
+          <div className="card-actions">
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={svcBusy || !svc}
+              onClick={() => (svc && svc.servicePid > 0 ? setExitSvcOpen(true) : setEnterSvcOpen(true))}
+            >
+              <Icon name="server" size={13} />
+              {svcBusy
+                ? '切换中…'
+                : svc && svc.servicePid > 0
+                  ? '停用服务模式（界面接管）'
+                  : '切换到服务模式'}
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={() => setQuitOpen(true)}>
+              <Icon name="power" size={13} />退出应用
+            </button>
+          </div>
+        </section>
+
+        {/* 主密码与恢复码 */}
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="key" size={15} /></div>
+            <div>
+              <h3>主密码与恢复码</h3>
+              <p>信封加密：改主密码只重新包裹密钥，不再重写整库数据。</p>
+            </div>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">加密格式</span>
+            <span className="kv-value">
+              {sec?.locked
+                ? '已锁定'
+                : sec?.format === 'v2'
+                  ? `信封加密 v2 · ${sec.slotCount} 个密钥槽`
+                  : 'v1（下次用主密码解锁会自动升级）'}
+            </span>
+          </div>
+          {sec?.vaultId && (
+            <div className="kv">
+              <span className="kv-label">密码库标识</span>
+              <span className="kv-value"><code>{sec.vaultId.slice(0, 8)}</code>（多端据此判断是否同一份库）</span>
+            </div>
+          )}
+          <div className="kv">
+            <span className="kv-label">恢复码</span>
+            <span className="kv-value">
+              {sec?.hasRecovery ? '已设置 · 忘记主密码时可用它解锁' : '未设置'}
+            </span>
+          </div>
+
+          <div className="card-actions">
+            <button className="btn btn-secondary btn-sm" onClick={() => { setOldPw(''); setNewPw(''); setNewPw2(''); setPwOpen(true); }}>
+              <Icon name="lock" size={13} />修改主密码
+            </button>
+            {sec?.hasRecovery ? (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setRecRemoveOpen(true)}
+              >
+                <Icon name="trash" size={13} />移除恢复码
+              </button>
+            ) : (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={async () => {
+                  try {
+                    const code = await GenerateRecoveryCode();
+                    setRecoveryCode(code);
+                    setCodeOpen(true);
+                    setSec((await GetVaultSecurityInfo()) as main.VaultSecurityInfo);
+                  } catch (e) {
+                    toast('生成失败：' + String(e), 'error');
+                  }
+                }}
+              >
+                <Icon name="key" size={13} />生成恢复码
+              </button>
             )}
           </div>
-          
-          <div className="section-actions">
-            <button className="lock-btn" onClick={handleLock}>
-              🔒 立即锁定密码库
-            </button>
-            <button className="reveal-btn" onClick={handleExportCSV}>
-              📦 导出为明文 CSV
-            </button>
-          </div>
         </section>
 
-        {/* ── Audit Log ── */}
-        <section className="settings-section glass-panel">
-          <div className="section-header">
-            <span className="section-icon">📝</span>
+        {/* 安全 */}
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="shield" size={15} /></div>
             <div>
-              <h3>操作日志 (Audit Log)</h3>
-              <p className="section-desc">记录密码库访问、指纹授权及插件填充行为，方便安全溯源。</p>
+              <h3>安全与隐私</h3>
+              <p>空闲自动锁定、生物识别解锁与明文导出。</p>
             </div>
           </div>
-          <div className="info-grid">
-            <div className="info-row">
-              <span className="info-label">记录开关</span>
-              <div className="info-value-row">
-                <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', gap: '0.5rem' }}>
-                  <input 
-                    type="checkbox" 
-                    checked={auditLogEnabled}
-                    onChange={handleToggleAuditLog}
-                    style={{ width: '16px', height: '16px', accentColor: '#10b981' }}
-                  />
-                  <span>开启敏感操作日志记录</span>
-                </label>
-              </div>
+
+          <div className="kv">
+            <span className="kv-label">空闲自动锁定</span>
+            <span className="kv-value">
+              <select
+                className="input"
+                style={{ maxWidth: 200 }}
+                value={autoLock}
+                onChange={async (e) => {
+                  const v = parseInt(e.target.value, 10);
+                  await SetAutoLockMinutes(v);
+                  setAutoLock(v);
+                  toast('已更新自动锁定时间', 'success');
+                }}
+              >
+                <option value={1}>1 分钟</option>
+                <option value={5}>5 分钟</option>
+                <option value={15}>15 分钟</option>
+                <option value={30}>30 分钟</option>
+                <option value={0}>永不自动锁定</option>
+              </select>
+            </span>
+          </div>
+
+          {bioSupported && (
+            <div className="kv">
+              <span className="kv-label">生物识别</span>
+              <span className="kv-value">
+                <Switch
+                  checked={bioEnabled}
+                  label="允许使用触控 ID 解锁"
+                  onChange={async (v) => {
+                    await SetEnableBiometrics(v);
+                    setBioEnabled(v);
+                    toast(v ? '已开启触控 ID 解锁' : '已关闭触控 ID 解锁', 'success');
+                  }}
+                />
+              </span>
             </div>
+          )}
+
+          <div className="kv">
+            <span className="kv-label">操作日志</span>
+            <span className="kv-value row-between">
+              <Switch
+                checked={auditEnabled}
+                label="记录敏感操作"
+                onChange={async (v) => {
+                  await SetEnableAuditLog(v);
+                  setAuditEnabled(v);
+                }}
+              />
+              <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('audit')}>
+                查看日志<Icon name="external" size={12} />
+              </button>
+            </span>
+          </div>
+
+          <div className="kv">
+            <span className="kv-label">站点图标</span>
+            <span className="kv-value row-between">
+              <Switch
+                checked={faviconsOn}
+                label="按网址自动获取"
+                onChange={(v) => {
+                  setFaviconsOn(v);
+                  setFaviconEnabled(v);
+                  toast(v ? '已开启站点图标' : '已改为显示首字母', 'success');
+                }}
+              />
+              <button
+                className="btn btn-ghost btn-sm"
+                disabled={!faviconsOn}
+                onClick={async () => {
+                  await ClearFaviconCache().catch(() => {});
+                  refreshFavicons();
+                  toast('图标缓存已清除，重新进入列表后重新获取', 'success');
+                }}
+              >
+                <Icon name="trash" size={12} />清除缓存
+              </button>
+            </span>
+          </div>
+
+          <div className="card-actions">
+            <button className="btn btn-secondary btn-sm" onClick={lockNow}>
+              <Icon name="lock" size={13} />立即锁定
+            </button>
+            <button className="btn btn-danger-soft btn-sm" onClick={() => setExportOpen(true)}>
+              <Icon name="import" size={13} />导出为明文 CSV
+            </button>
           </div>
         </section>
 
-        {/* ── About ── */}
-        <section className="settings-section glass-panel">
-          <div className="section-header">
-            <span className="section-icon">ℹ️</span>
+        {/* 更多 */}
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="cloud" size={15} /></div>
+            <div>
+              <h3>扩展与同步</h3>
+              <p>配置 WebDAV 多端同步，或安装浏览器自动填充插件。</p>
+            </div>
+          </div>
+          <div className="card-actions" style={{ marginTop: 0 }}>
+            <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('sync')}>
+              <Icon name="cloud" size={13} />云端同步
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('extension')}>
+              <Icon name="puzzle" size={13} />浏览器插件
+            </button>
+          </div>
+        </section>
+
+        {/* 关于 */}
+        <section className="card">
+          <div className="card-head">
+            <div className="ico"><Icon name="info" size={15} /></div>
             <div>
               <h3>关于 LocalPass</h3>
-              <p className="section-desc">本地优先的密码管理器，完全开源，零云端依赖。</p>
+              <p>本地优先的密码管理器，云端只接触密文。</p>
             </div>
           </div>
-          <div className="about-grid">
-            <div className="about-row"><span>加密算法</span><span>AES-256-GCM</span></div>
-            <div className="about-row"><span>密钥派生</span><span>Argon2id</span></div>
-            <div className="about-row"><span>桌面框架</span><span>Wails (Go + React)</span></div>
-            <div className="about-row"><span>本地 API</span><span>127.0.0.1:4848</span></div>
-          </div>
+          <div className="kv"><span className="kv-label">数据加密</span><span className="kv-value">AES-256-GCM</span></div>
+          <div className="kv"><span className="kv-label">密钥派生</span><span className="kv-value">Argon2id（t=1, m=64MB, p=4）</span></div>
+          <div className="kv"><span className="kv-label">桌面框架</span><span className="kv-value">Wails v2 · Go + React 19</span></div>
+          <div className="kv"><span className="kv-label">本地服务</span><span className="kv-value">127.0.0.1:4848（仅本机）</span></div>
         </section>
-
       </div>
 
-      {showExportConfirm && (
-        <div style={{
-          position: 'fixed',
-          top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(0,0,0,0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1000
-        }}>
-          <div className="glass-panel" style={{ padding: '2rem', maxWidth: '300px', textAlign: 'center' }}>
-            <h3 style={{ margin: '0 0 1rem 0' }}>确认导出</h3>
-            <p style={{ margin: '0 0 1.5rem 0', color: '#cbd5e1' }}>这会将您所有的密码以明文形式导出到一个 CSV 文件中。请确保导出后妥善保管该文件，不要泄露给他人。确定要导出吗？</p>
-            <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
-              <button 
-                onClick={() => setShowExportConfirm(false)}
-                style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.1)', border: 'none', borderRadius: '6px', color: 'white', cursor: 'pointer' }}
-              >
-                取消
-              </button>
-              <button 
-                onClick={confirmExport}
-                style={{ padding: '0.5rem 1rem', background: 'rgba(239, 68, 68, 0.8)', border: 'none', borderRadius: '6px', color: 'white', cursor: 'pointer' }}
-              >
-                确定导出
-              </button>
-            </div>
-          </div>
+      <Dialog
+        open={exportOpen}
+        title="导出为明文 CSV？"
+        description="导出的文件包含全部密码明文，任何拿到文件的人都能读取。请仅在必要时导出，并在用完后立即删除。"
+        confirmText="验证并导出"
+        danger
+        busy={exporting}
+        onCancel={() => { setExportOpen(false); setExportPw(''); }}
+        onConfirm={doExport}
+      >
+        <div className="form-row">
+          <label htmlFor="export-pw">输入主密码以确认</label>
+          <input
+            id="export-pw"
+            className="input"
+            type="password"
+            placeholder="主密码"
+            value={exportPw}
+            autoFocus
+            onChange={(e) => setExportPw(e.target.value)}
+          />
         </div>
-      )}
+      </Dialog>
 
-      {errorMessage && (
-        <div style={{
-          position: 'fixed',
-          top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(0,0,0,0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1000
-        }}>
-          <div className="glass-panel" style={{ padding: '2rem', maxWidth: '300px', textAlign: 'center' }}>
-            <h3 style={{ margin: '0 0 1rem 0' }}>错误</h3>
-            <p style={{ margin: '0 0 1.5rem 0', color: '#cbd5e1' }}>{errorMessage}</p>
-            <button 
-              onClick={() => setErrorMessage(null)}
-              style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.1)', border: 'none', borderRadius: '6px', color: 'white', cursor: 'pointer' }}
-            >
-              关闭
-            </button>
-          </div>
+      <Dialog
+        open={moveOpen}
+        title="移动密码库？"
+        description={newDir ? `新位置：${newDir}` : ''}
+        confirmText={moving ? '处理中…' : '移动数据'}
+        busy={moving}
+        onCancel={() => setMoveOpen(false)}
+        onConfirm={() => applyMove(true)}
+      >
+        <p className="form-hint" style={{ paddingBottom: 4 }}>
+          移动会删除旧位置的文件；若希望保留一份备份，请选择「仅复制」。
+        </p>
+        <button className="btn btn-secondary btn-sm" onClick={() => applyMove(false)} disabled={moving}>
+          仅复制，保留原文件
+        </button>
+      </Dialog>
+
+      <Dialog
+        open={quitOpen}
+        title="退出 LocalPass？"
+        description="界面与本地服务会一并停止，浏览器扩展在你重新启动前无法自动填充。若只想腾出界面，点窗口关闭按钮即可最小化驻留。"
+        confirmText="退出"
+        danger
+        onCancel={() => setQuitOpen(false)}
+        onConfirm={async () => { await QuitApp(); }}
+      />
+
+      <Dialog
+        open={pwOpen}
+        title="修改主密码"
+        confirmText={pwBusy ? '处理中…' : '确认修改'}
+        busy={pwBusy}
+        onCancel={() => setPwOpen(false)}
+        onConfirm={async () => {
+          if (newPw !== newPw2) { toast('两次输入的新密码不一致', 'error'); return; }
+          setPwBusy(true);
+          try {
+            await ChangeMasterPassword(oldPw, newPw);
+            toast('主密码已更新', 'success');
+            setPwOpen(false);
+          } catch (e) {
+            toast(String(e).replace(/^Error:\s*/, ''), 'error');
+          } finally {
+            setPwBusy(false);
+          }
+        }}
+      >
+        <div className="dialog-body">
+          <p style={{ marginBottom: 12, fontSize: 13, opacity: 0.75 }}>
+            只需重新包裹数据密钥，条目与历史记录都不会被重写，因此立即生效。
+          </p>
+          <label className="field-label">当前主密码</label>
+          <input className="input" type="password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} autoFocus />
+          <label className="field-label" style={{ marginTop: 10 }}>新主密码（至少 8 位）</label>
+          <input className="input" type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+          <label className="field-label" style={{ marginTop: 10 }}>再次输入新主密码</label>
+          <input className="input" type="password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} />
         </div>
-      )}
+      </Dialog>
+
+      <Dialog
+        open={codeOpen}
+        title="请立即保存恢复码"
+        confirmText="我已保存"
+        onConfirm={() => setCodeOpen(false)}
+        onCancel={() => setCodeOpen(false)}
+      >
+        <div className="dialog-body">
+          <div className="alert alert-warn" style={{ marginBottom: 12 }}>
+            <Icon name="alert" size={14} />
+            <div>这串恢复码<b>只显示这一次</b>，关闭后无法再次查看。忘记主密码时，它是唯一的解锁方式。</div>
+          </div>
+          <div
+            style={{
+              fontFamily: 'var(--font-mono, monospace)',
+              fontSize: 15,
+              letterSpacing: 1,
+              padding: 14,
+              borderRadius: 8,
+              background: 'var(--color-background-secondary, rgba(0,0,0,.04))',
+              userSelect: 'all',
+              wordBreak: 'break-all',
+            }}
+          >
+            {recoveryCode}
+          </div>
+          <button
+            className="btn btn-secondary btn-sm"
+            style={{ marginTop: 10 }}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(recoveryCode);
+                toast('已复制到剪贴板', 'success');
+              } catch {
+                toast('复制失败，请手动选中后复制', 'error');
+              }
+            }}
+          >
+            <Icon name="copy" size={13} />复制恢复码
+          </button>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={recRemoveOpen}
+        title="移除恢复码？"
+        confirmText={recBusy ? '移除中…' : '确认移除'}
+        danger
+        busy={recBusy}
+        onCancel={() => setRecRemoveOpen(false)}
+        onConfirm={async () => {
+          setRecBusy(true);
+          try {
+            await RemoveRecoveryCode();
+            setSec((await GetVaultSecurityInfo()) as main.VaultSecurityInfo);
+            toast('恢复码已移除', 'success');
+            setRecRemoveOpen(false);
+          } catch (e) {
+            toast('移除失败：' + String(e).replace(/^Error:\s*/, ''), 'error');
+          } finally {
+            setRecBusy(false);
+          }
+        }}
+      >
+        <div className="dialog-body">
+          <p style={{ fontSize: 13, lineHeight: 1.6 }}>
+            移除后这串恢复码<b>立即失效</b>，之后只能用主密码解锁。如果你还没把恢复码保存到别处，
+            建议先取消并妥善保存。
+          </p>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={enterSvcOpen}
+        title="切换到服务模式？"
+        confirmText={svcBusy ? '切换中…' : '切换并关闭界面'}
+        busy={svcBusy}
+        onCancel={() => setEnterSvcOpen(false)}
+        onConfirm={async () => {
+          setSvcBusy(true);
+          try {
+            await EnterServiceMode();
+            // 成功时界面会被关闭，这里通常不会执行到
+            toast('已切换到服务模式', 'success');
+            setEnterSvcOpen(false);
+          } catch (e) {
+            toast('切换失败：' + String(e).replace(/^Error:\s*/, ''), 'error');
+            setEnterSvcOpen(false);
+          } finally {
+            setSvcBusy(false);
+          }
+        }}
+      >
+        <div className="dialog-body">
+          <p style={{ fontSize: 13, lineHeight: 1.6 }}>
+            切换后<b>界面会关闭</b>，由后台进程继续提供浏览器扩展接口（不加载界面，常驻内存约 20–40MB）。
+          </p>
+          <p style={{ fontSize: 13, lineHeight: 1.6, marginTop: 8 }}>
+            为了让后台进程自动解锁，当前密钥会写入系统钥匙串。随时从 Dock / 任务栏重新打开应用即可切回界面模式。
+          </p>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={exitSvcOpen}
+        title="停用服务模式？"
+        confirmText={svcBusy ? '处理中…' : '停用并接管'}
+        busy={svcBusy}
+        onCancel={() => setExitSvcOpen(false)}
+        onConfirm={async () => {
+          setSvcBusy(true);
+          try {
+            await ExitServiceMode();
+            setSvc((await GetServiceStatus()) as main.ServiceStatus);
+            toast('已停用服务模式，接口由当前界面接管', 'success');
+            setExitSvcOpen(false);
+          } catch (e) {
+            toast('停用失败：' + String(e).replace(/^Error:\s*/, ''), 'error');
+          } finally {
+            setSvcBusy(false);
+          }
+        }}
+      >
+        <div className="dialog-body">
+          <p style={{ fontSize: 13, lineHeight: 1.6 }}>
+            后台进程会停止，本地接口改由当前窗口提供。之后关闭界面（且未开启「关窗后驻留」）时，
+            浏览器扩展将无法自动填充。
+          </p>
+        </div>
+      </Dialog>
     </div>
   );
 }

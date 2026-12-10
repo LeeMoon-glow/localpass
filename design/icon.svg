@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0.08" y1="0" x2="0.92" y2="1">
+      <stop offset="0" stop-color="#4C81F8"/>
+      <stop offset="0.46" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#0F2A70"/>
+    </linearGradient>
+
+    <radialGradient id="sheen" cx="0.2" cy="0.08" r="0.72">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.20"/>
+      <stop offset="0.62" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="shield" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.68" stop-color="#f2f6ff"/>
+      <stop offset="1" stop-color="#e2eaf9"/>
+    </linearGradient>
+
+    <clipPath id="board">
+      <rect x="40" y="40" width="944" height="944" rx="224"/>
+    </clipPath>
+
+    <!-- 锁孔：与盾牌同色系底板透出，形成真正的挖空 -->
+    <mask id="keyhole">
+      <rect x="0" y="0" width="1024" height="1024" fill="#ffffff"/>
+      <g transform="translate(512 500) scale(1.1) translate(-512 -500)">
+      <circle cx="512" cy="444" r="100" fill="#000000"/>
+      <path d="M 512 416
+               C 552 416 570 450 566 484
+               L 574 634
+               A 62 62 0 0 1 450 634
+               L 458 484
+               C 454 450 472 416 512 416 Z"
+            fill="#000000"/>
+      </g>
+    </mask>
+  </defs>
+
+  <!-- 底板 -->
+  <rect x="40" y="40" width="944" height="944" rx="224" fill="url(#bg)"/>
+  <g clip-path="url(#board)">
+    <ellipse cx="290" cy="150" rx="480" ry="390" fill="url(#sheen)"/>
+  </g>
+  <rect x="41.5" y="41.5" width="941" height="941" rx="222" fill="none"
+        stroke="#ffffff" stroke-opacity="0.24" stroke-width="3"/>
+
+  <!-- 盾牌（含锁孔挖空） -->
+  <path d="M 512 170
+           L 704 170
+           A 104 104 0 0 1 808 274
+           L 808 330
+           C 808 662 706 814 512 892
+           C 318 814 216 662 216 330
+           L 216 274
+           A 104 104 0 0 1 320 170 Z"
+        fill="url(#shield)" mask="url(#keyhole)"/>
+</svg>

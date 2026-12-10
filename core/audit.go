@@ -19,10 +19,10 @@ type AuditLog struct {
 }
 
 type AuditManager struct {
-	mu         sync.Mutex
-	config     *Config
-	logFile    string
-	logs       []AuditLog
+	mu      sync.Mutex
+	config  *Config
+	logFile string
+	logs    []AuditLog
 }
 
 func NewAuditManager(config *Config, logFile string) *AuditManager {
@@ -73,7 +73,7 @@ func (m *AuditManager) LogEvent(eventType, action, target, status, reason string
 
 	// prepend new log
 	m.logs = append([]AuditLog{log}, m.logs...)
-	
+
 	// Keep last 1000 logs
 	if len(m.logs) > 1000 {
 		m.logs = m.logs[:1000]

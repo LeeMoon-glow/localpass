@@ -1,151 +1,142 @@
 import { useEffect, useState } from 'react';
 import { GetAuditLogs, ClearAuditLogs, GetEnableAuditLog } from '../../wailsjs/go/main/App';
 import { core } from '../../wailsjs/go/models';
+import { Icon } from './icons';
+import { Dialog, useToast } from './ui';
+
+const TYPE_CN: Record<string, string> = {
+  AUTH: '认证',
+  VAULT: '密码库',
+  ITEM: '条目',
+  EXTENSION: '插件',
+  SYNC: '同步',
+  EXPORT: '导出',
+  IMPORT: '导入',
+};
+
+function pad(n: number) {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/** 固定格式，避免 toLocaleString 在不同系统下宽度不一致导致列错位 */
+function fmtLogTime(ts?: number) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 export default function AuditLogView() {
+  const toast = useToast();
   const [logs, setLogs] = useState<core.AuditLog[]>([]);
   const [enabled, setEnabled] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const fetchLogs = async () => {
-    const data = await GetAuditLogs();
-    setLogs(data || []);
+    try {
+      const data = await GetAuditLogs();
+      setLogs(data || []);
+    } catch {
+      toast('读取日志失败', 'error');
+    }
   };
 
   useEffect(() => {
-    GetEnableAuditLog().then(setEnabled);
+    GetEnableAuditLog().then(setEnabled).catch(() => {});
     fetchLogs();
   }, []);
 
-  const handleClear = () => {
-    setShowConfirm(true);
-  };
-
-  const confirmClear = async () => {
-    await ClearAuditLogs();
-    fetchLogs();
-    setShowConfirm(false);
-  };
-
-  const getStatusColor = (status: string) => {
-    if (status === 'SUCCESS') return '#10b981'; // Green
-    if (status === 'FAILED') return '#ef4444'; // Red
-    return '#9ca3af';
-  };
-
-  const getTypeIcon = (type: string) => {
-    if (type === 'AUTH') return '🔐';
-    if (type === 'VAULT') return '🗄️';
-    if (type === 'EXTENSION') return '🧩';
-    return '📝';
+  const clearLogs = async () => {
+    setClearing(true);
+    try {
+      await ClearAuditLogs();
+      setConfirmClear(false);
+      toast('已清空操作日志', 'success');
+      await fetchLogs();
+    } catch (err) {
+      toast('清空失败：' + String(err), 'error');
+    } finally {
+      setClearing(false);
+    }
   };
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', padding: '2rem', boxSizing: 'border-box' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 600 }}>操作日志</h2>
-          <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#9ca3af' }}>
-            {enabled ? '🔴 日志记录已开启' : '⚪ 日志记录未开启'}
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: '1rem' }}>
-          <button 
-            onClick={fetchLogs}
-            style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.1)', border: 'none', borderRadius: '6px', color: 'white', cursor: 'pointer' }}
-          >
-            🔄 刷新
-          </button>
-          <button 
-            onClick={handleClear}
-            style={{ padding: '0.5rem 1rem', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '6px', color: '#fca5a5', cursor: 'pointer' }}
-          >
-            🗑️ 清空日志
-          </button>
-        </div>
-      </div>
-
-      <div style={{ flex: 1, overflow: 'auto', background: 'rgba(30,30,36,0.5)', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '12px' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
-          <thead style={{ background: 'rgba(0,0,0,0.2)', position: 'sticky', top: 0 }}>
-            <tr>
-              <th style={{ padding: '12px 16px', fontWeight: 500, color: '#9ca3af', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>时间</th>
-              <th style={{ padding: '12px 16px', fontWeight: 500, color: '#9ca3af', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>模块</th>
-              <th style={{ padding: '12px 16px', fontWeight: 500, color: '#9ca3af', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>操作</th>
-              <th style={{ padding: '12px 16px', fontWeight: 500, color: '#9ca3af', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>对象</th>
-              <th style={{ padding: '12px 16px', fontWeight: 500, color: '#9ca3af', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>状态</th>
-              <th style={{ padding: '12px 16px', fontWeight: 500, color: '#9ca3af', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>详情</th>
-            </tr>
-          </thead>
-          <tbody>
-            {logs.length === 0 ? (
-              <tr>
-                <td colSpan={6} style={{ padding: '3rem', textAlign: 'center', color: '#6b7280' }}>
-                  暂无日志记录
-                </td>
-              </tr>
-            ) : (
-              logs.map((log) => (
-                <tr key={log.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)' }}>
-                  <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
-                    {new Date(log.timestamp).toLocaleString()}
-                  </td>
-                  <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
-                    {getTypeIcon(log.type)} {log.type}
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>{log.action}</td>
-                  <td style={{ padding: '12px 16px', fontFamily: 'monospace', color: '#93c5fd' }}>{log.target}</td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <span style={{ 
-                      padding: '2px 8px', 
-                      borderRadius: '12px', 
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      background: `${getStatusColor(log.status)}20`,
-                      color: getStatusColor(log.status),
-                      border: `1px solid ${getStatusColor(log.status)}40`
-                    }}>
-                      {log.status}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 16px', color: '#ef4444' }}>{log.reason || '-'}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {showConfirm && (
-        <div style={{
-          position: 'fixed',
-          top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(0,0,0,0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1000
-        }}>
-          <div className="glass-panel" style={{ padding: '2rem', maxWidth: '300px', textAlign: 'center' }}>
-            <h3 style={{ margin: '0 0 1rem 0' }}>确认清空</h3>
-            <p style={{ margin: '0 0 1.5rem 0', color: '#cbd5e1' }}>确定要清空所有操作日志吗？此操作无法撤销。</p>
-            <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
-              <button 
-                onClick={() => setShowConfirm(false)}
-                style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.1)', border: 'none', borderRadius: '6px', color: 'white', cursor: 'pointer' }}
-              >
-                取消
-              </button>
-              <button 
-                onClick={confirmClear}
-                style={{ padding: '0.5rem 1rem', background: 'rgba(239, 68, 68, 0.8)', border: 'none', borderRadius: '6px', color: 'white', cursor: 'pointer' }}
-              >
-                清空
-              </button>
-            </div>
+    <div className="page">
+      <div className="page-inner">
+        <div className="page-head">
+          <div>
+            <h1>操作日志</h1>
+            <p className="page-desc">
+              记录认证、密码库与插件访问，最多保留 1000 条。
+              当前状态：<span className={`status-badge ${enabled ? 'ok' : ''}`}>{enabled ? '记录中' : '未开启'}</span>
+            </p>
           </div>
+          <div className="spacer" />
+          <button className="btn btn-secondary btn-sm" onClick={fetchLogs}>
+            <Icon name="refresh" size={13} />刷新
+          </button>
+          <button className="btn btn-ghost btn-sm" onClick={() => setConfirmClear(true)}>
+            <Icon name="trash" size={13} />清空
+          </button>
         </div>
-      )}
+
+        <section className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          {logs.length === 0 ? (
+            <div className="blocking" style={{ height: 'auto', padding: '48px 16px' }}>
+              <div className="blocking-ico"><Icon name="note" size={22} /></div>
+              <h3>暂无日志</h3>
+              <p>{enabled ? '还没有敏感操作记录。' : '在设置中开启「记录敏感操作」后，这里会出现审计记录。'}</p>
+            </div>
+          ) : (
+            <div style={{ maxHeight: 'calc(100vh - 220px)', overflow: 'auto' }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 150 }}>时间</th>
+                    <th style={{ width: 76 }}>模块</th>
+                    <th>操作</th>
+                    <th>对象</th>
+                    <th style={{ width: 80 }}>状态</th>
+                    <th>详情</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {logs.map((log) => {
+                    const st = (log.status || '').toUpperCase();
+                    const ok = st === 'SUCCESS' || st === 'OK';
+                    const bad = st === 'FAILED' || st === 'ERROR' || st === 'DENIED';
+                    return (
+                      <tr key={log.id}>
+                        <td className="mono" style={{ whiteSpace: 'nowrap' }}>{fmtLogTime(log.timestamp)}</td>
+                        <td>{TYPE_CN[(log.type || '').toUpperCase()] || log.type || '—'}</td>
+                        <td style={{ color: 'var(--text)' }}>{log.action || '—'}</td>
+                        <td className="mono">{log.target || '—'}</td>
+                        <td>
+                          <span className={`status-badge ${ok ? 'ok' : bad ? 'err' : ''}`}>
+                            {ok ? '成功' : bad ? '失败' : (log.status || '—')}
+                          </span>
+                        </td>
+                        <td style={{ color: log.reason ? 'var(--danger)' : 'var(--text-3)' }}>{log.reason || '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <Dialog
+        open={confirmClear}
+        title="清空全部日志？"
+        description="审计记录将被永久删除，无法恢复。密码库本身不受影响。"
+        confirmText="清空"
+        danger
+        busy={clearing}
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={clearLogs}
+      />
     </div>
   );
 }

@@ -1,6 +1,4 @@
 #!/bin/bash
-# 简单的打包脚本，将插件打包为 ZIP 文件以便分发或拖拽安装
-
-cd browser-extension
-zip -r ../LocalPass-Extension.zip * -x "*.DS_Store"
-echo "✅ 打包完成: LocalPass-Extension.zip"
+# 兼容入口：扩展打包已挪到 scripts/package-extension.sh
+# （产物按版本命名、带 zip 结构校验与 sha256），本脚本只做转发。
+exec "$(cd "$(dirname "$0")" && pwd)/scripts/package-extension.sh" "$@"

@@ -1,3 +1,124 @@
-build/bin
-node_modules
-frontend/dist
+# ==============================================================
+# LocalPass .gitignore
+#
+# 原则：源码、配置模板、构建脚本、构建所需图标进仓库；
+#      构建产物、依赖、系统/编辑器垃圾、本机数据与密钥一律不进。
+# ==============================================================
+
+# ---------------- 操作系统垃圾 ----------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+.TemporaryItems
+.DocumentRevisions-V100
+.VolumeIcon.icns
+Thumbs.db
+ehthumbs.db
+desktop.ini
+Desktop.ini
+$RECYCLE.BIN/
+
+# ---------------- 编辑器 / IDE ----------------
+.idea/
+.vscode/
+.fleet/
+.nova/
+.zed/
+.history/
+*.iml
+*.swp
+*.swo
+*~
+*.code-workspace
+*.sublime-workspace
+
+# ---------------- 依赖 ----------------
+node_modules/
+frontend/node_modules/
+.pnpm-store/
+.yarn/cache/
+
+# ---------------- 前端构建产物 ----------------
+# 目录本身不忽略、内容忽略：main.go 有 //go:embed all:frontend/dist，
+# 目录不存在时干净克隆连 go build 都过不了，所以保留一个 .gitkeep 占位。
+/frontend/dist/*
+!/frontend/dist/.gitkeep
+frontend/.vite/
+# wails build 生成的依赖哈希缓存
+frontend/package.json.md5
+*.tsbuildinfo
+.eslintcache
+
+# ---------------- Wails 生成物 ----------------
+# frontend/wailsjs 是 `wails dev` / `wails build`（或 wails generate module）
+# 从 Go 侧自动生成的绑定，不是手写源码，故不入库。
+# 首次克隆后先跑一次 wails build/dev，否则单独 `npm run build` 会缺类型定义。
+frontend/wailsjs/
+
+# ---------------- Go / Wails 构建产物 ----------------
+# 仓库根目录曾是 wails build 的输出落点，这里统一挡掉
+build/bin/
+/localpass
+/localPass
+/localpass.exe
+/localPass.exe
+/localpass.app/
+/localPass.app/
+*.test
+*.out
+coverage.out
+coverage.html
+*.prof
+*.pprof
+*.dSYM/
+
+# ---------------- 打包分发产物 ----------------
+# 安装包输出目录（dmg / exe / deb），随用随生成。
+# 锚定到仓库根，别把 frontend/dist 一起扫进来（见上面那段）。
+/dist/
+# 扩展 zip（scripts/package-extension.sh 生成），随用随打包，不入库
+LocalPass-Extension*.zip
+*.dmg
+*.pkg
+*.msi
+*.deb
+*.rpm
+*.AppImage
+*.exe
+*.nsis
+
+# ---------------- 本机数据 / 密钥 / 日志 ----------------
+# 密码库、审计日志、服务日志都落在 ~/.localpass，仓库里出现一律视为误放
+.localpass/
+*.log
+logs/
+*.pid
+
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+*.keystore
+
+# ---------------- 调试残留 / 临时文件 ----------------
+scratch/
+/tools/
+debug_scan.patch
+/frontend/test_*.js
+/tmp/
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# ---------------- WorkBuddy 本机会话数据 ----------------
+# 记忆与任务记录属于本机工作上下文，不是代码
+.workbuddy/

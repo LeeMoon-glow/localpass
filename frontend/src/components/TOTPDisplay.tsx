@@ -1,78 +1,84 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GenerateTOTP, ClearClipboard } from '../../wailsjs/go/main/App';
+import { Icon } from './icons';
+import { useToast } from './ui';
 
-export default function TOTPDisplay({ secret, itemId }: { secret: string, itemId: string }) {
-  const [code, setCode] = useState<string>('------');
-  const [copied, setCopied] = useState(false);
-  const [progress, setProgress] = useState(0);
+/**
+ * 双重验证码：6 位码 + 30 秒倒计时环 + 一键复制（60 秒后清空剪贴板）。
+ */
+export default function TOTPDisplay({ secret }: { secret: string; itemId?: string }) {
+  const [code, setCode] = useState('');
+  const [remain, setRemain] = useState(30);
+  const toast = useToast();
+  const timer = useRef<number | null>(null);
 
   useEffect(() => {
     if (!secret) return;
+    let cancelled = false;
 
     const fetchCode = async () => {
       try {
         const c = await GenerateTOTP(secret);
-        setCode(c);
-      } catch (err) {
-        console.error("TOTP generation error:", err);
+        if (!cancelled) setCode(c);
+      } catch {
+        if (!cancelled) setCode('');
       }
     };
 
+    const tick = () => {
+      const left = 30 - (Math.floor(Date.now() / 1000) % 30);
+      setRemain(left);
+      if (left === 30) fetchCode();
+    };
+
     fetchCode();
-
-    const interval = setInterval(() => {
-      const epoch = Math.floor(Date.now() / 1000);
-      const remaining = 30 - (epoch % 30);
-      setProgress((remaining / 30) * 100);
-      
-      // Fetch new code when remaining is exactly 30 (just rolled over)
-      if (remaining === 30) {
-        fetchCode();
-      }
-    }, 1000);
-
-    return () => clearInterval(interval);
+    tick();
+    timer.current = window.setInterval(tick, 1000);
+    return () => {
+      cancelled = true;
+      if (timer.current) clearInterval(timer.current);
+    };
   }, [secret]);
-
-  const handleCopy = async () => {
-    if (code === '------') return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-      
-      setTimeout(() => {
-        ClearClipboard();
-      }, 60000);
-    } catch (err) {}
-  };
 
   if (!secret) return null;
 
+  const pretty = code ? code.replace(/(\d{3})(\d{3})/, '$1 $2') : '••• •••';
+  /* 弧长直接对应「剩余秒数」：越接近 0 弧越短，归零时重置 */
+  const arc = (remain / 30) * 94.2;
+
+  const copy = async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      toast('已复制验证码 · 60 秒后自动清除', 'success');
+      window.setTimeout(() => { ClearClipboard(); }, 60000);
+    } catch {
+      toast('复制失败，请检查剪贴板权限', 'error');
+    }
+  };
+
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
-      <button 
-        style={{ 
-          background: 'rgba(255, 255, 255, 0.05)', 
-          border: '1px solid rgba(255,255,255,0.1)', 
-          borderRadius: 'var(--radius-sm)',
-          padding: '0.3rem 0.8rem', 
-          fontSize: '1.2rem', 
-          fontWeight: 600, 
-          letterSpacing: '3px', 
-          fontFamily: 'monospace', 
-          color: 'var(--accent-color)',
-          cursor: 'pointer',
-          transition: 'all 0.2s'
-        }}
-        title="复制 2FA 验证码"
-        onClick={handleCopy}
-        onMouseOver={e => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)'}
-        onMouseOut={e => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.05)'}
-      >
-        {copied ? '已复制 ✔️' : code}
-      </button>
-      <div style={{ width: '22px', height: '22px', borderRadius: '50%', background: `conic-gradient(var(--accent-color) ${progress}%, rgba(255,255,255,0.1) ${progress}%)` }}></div>
+    <div className={`totp ${remain <= 5 ? 'soon' : ''}`}>
+      <div>
+        <div className="totp-code">{pretty}</div>
+        <div className="totp-cap">{remain} 秒后刷新</div>
+      </div>
+      <div className="totp-right">
+        <svg width="34" height="34" viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)' }} aria-hidden="true">
+          <circle cx="18" cy="18" r="15" fill="none" stroke="var(--border-2)" strokeWidth="2.5" />
+          <circle
+            cx="18" cy="18" r="15" fill="none"
+            stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round"
+            style={{
+              strokeDasharray: `${arc} 94.2`,
+              transition: 'stroke-dasharray 900ms linear',
+            }}
+          />
+        </svg>
+        <button className="icon-btn" onClick={copy} title="复制验证码" aria-label="复制验证码">
+          <Icon name="copy" size={15} />
+        </button>
+      </div>
     </div>
   );
 }

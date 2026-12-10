@@ -1,0 +1,147 @@
+name: ci
+
+# 主干与 PR 的常规校验：格式 / vet / 单测 / 扩展静态检查 / 版本一致性，
+# 外加一次完整的 Linux 打包（等价于 `wails build` + deb），用来兜住「前端 tsc 报错、
+# 绑定生成失败、打包脚本坏掉」这类只有真跑一遍构建才会暴露的问题。
+#
+# 三平台安装包只在打 tag 时由 release.yml 产出，这里只出一个 deb 作为构建冒烟。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一个分支连推多次时，取消上一轮还在跑的校验，省 runner 也少噪音
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.25'
+  NODE_VERSION: '22'
+  WAILS_VERSION: v2.13.0
+
+jobs:
+  verify:
+    name: 校验（gofmt / vet / 单测 / 版本）
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: gofmt 格式检查
+        run: |
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "${unformatted}" ]; then
+            echo "::error::以下文件未通过 gofmt，本地执行 gofmt -w 再提交："
+            echo "${unformatted}"
+            exit 1
+          fi
+          echo "gofmt 通过"
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: 单元测试
+        env:
+          # 测试会读写 HOME 下的库/审计目录，指到 runner 临时目录，别碰真实 ~/.localpass
+          HOME: ${{ runner.temp }}
+        run: go test -timeout 900s ./...
+
+      - name: 浏览器扩展静态检查
+        run: |
+          for f in browser-extension/*.js; do
+            node --check "$f"
+          done
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("browser-extension/manifest.json", "utf8"));
+            if (m.manifest_version !== 3) throw new Error("manifest_version 必须是 3");
+            if (!m.background || !m.background.service_worker) throw new Error("缺 background.service_worker");
+            const files = new Set((m.content_scripts || []).flatMap(cs => cs.js || []));
+            for (const need of ["content_script.js"]) {
+              if (!files.has(need)) throw new Error("content_scripts 里缺 " + need);
+            }
+            if (!(m.icons && m.icons["128"])) throw new Error("缺 icons.128");
+            console.log("manifest.json 检查通过，version=" + m.version);
+          '
+
+      - name: 版本号一致性（main.go ↔ 扩展 manifest ↔ README）
+        run: ./scripts/check-version.sh
+
+  linux-build:
+    name: 构建 Linux 安装包（构建冒烟）
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装 wails
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/wails" version
+
+      # wails build 会强制 CGO_ENABLED=1，即使依赖树里没有 cgo 包，runtime/cgo 也会被编进去，
+      # 所以必须有 C 编译器；但没有链接 GTK/WebKit，因此不需要任何 -dev 包。
+      - name: 安装 C 编译器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          gcc --version | head -1
+
+      - name: 打包 deb
+        run: ./scripts/package-linux.sh --no-docker
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb-ci
+          path: dist/*.deb
+          retention-days: 7
+          if-no-files-found: error
+
+  extension:
+    name: 打包浏览器扩展
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打包 zip
+        run: ./scripts/package-extension.sh
+
+      - name: 校验 zip 结构
+        run: |
+          unzip -Z1 dist/LocalPass-Extension-*.zip | sort
+          unzip -p dist/LocalPass-Extension-*.zip manifest.json >/dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension-zip-ci
+          path: dist/LocalPass-Extension-*.zip
+          retention-days: 7
+          if-no-files-found: error

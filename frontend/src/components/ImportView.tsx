@@ -1,6 +1,7 @@
-import { useState, useRef } from 'react';
-import { ImportCSV } from '../../wailsjs/go/main/App';
-import './ImportView.css';
+import { useRef, useState } from 'react';
+import { ImportCSV, ImportArchive, ExportCSV } from '../../wailsjs/go/main/App';
+import { Icon } from './icons';
+import { useToast } from './ui';
 
 interface ImportResult {
   total: number;
@@ -9,176 +10,278 @@ interface ImportResult {
   errors: string[];
 }
 
-export default function ImportView() {
+type Status = 'idle' | 'password' | 'loading' | 'done' | 'error';
+
+export default function ImportView({ onImported }: { onImported?: () => void }) {
+  const toast = useToast();
   const [dragOver, setDragOver] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [status, setStatus] = useState<Status>('idle');
   const [result, setResult] = useState<ImportResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [archivePw, setArchivePw] = useState('');
+  const [exportPw, setExportPw] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const processFile = async (file: File) => {
-    if (!file.name.endsWith('.csv')) {
-      setErrorMsg('仅支持 .csv 格式的文件。');
+    const isArchive = /\.(zip|7z)$/i.test(file.name);
+    const isCsv = /\.csv$/i.test(file.name);
+    if (!isCsv && !isArchive) {
+      setErrorMsg('仅支持 .csv、.zip、.7z 格式');
       setStatus('error');
       return;
     }
-
+    if (isArchive) {
+      setPendingFile(file);
+      setArchivePw('');
+      setStatus('password');
+      return;
+    }
     setStatus('loading');
     setResult(null);
     setErrorMsg('');
-
-    const text = await file.text();
-
     try {
+      const text = await file.text();
       const res = await ImportCSV(text) as ImportResult;
       setResult(res);
       setStatus('done');
+      onImported?.();
     } catch (err) {
       setErrorMsg(String(err));
       setStatus('error');
     }
   };
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file) processFile(file);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) processFile(file);
+  const submitArchive = () => {
+    if (!pendingFile) return;
+    setStatus('loading');
+    setResult(null);
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        const res = await ImportArchive(pendingFile.name, e.target?.result as string, archivePw) as ImportResult;
+        setResult(res);
+        setStatus('done');
+        onImported?.();
+      } catch (err) {
+        setErrorMsg(String(err));
+        setStatus('error');
+      } finally {
+        setPendingFile(null);
+      }
+    };
+    reader.onerror = () => { setErrorMsg('文件读取失败'); setStatus('error'); };
+    reader.readAsDataURL(pendingFile);
   };
 
   const reset = () => {
     setStatus('idle');
     setResult(null);
     setErrorMsg('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    setPendingFile(null);
+    setArchivePw('');
+    if (inputRef.current) inputRef.current.value = '';
+  };
+
+  const doExport = async () => {
+    if (!exportPw) { toast('请输入主密码', 'error'); return; }
+    setExporting(true);
+    try {
+      const csv = await ExportCSV(exportPw);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'localpass_export.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportPw('');
+      toast('已导出 CSV，请妥善保管', 'success');
+    } catch (err) {
+      toast('导出失败：' + String(err), 'error');
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
-    <div className="view-container">
-      <div className="view-header">
-        <h2 style={{ fontSize: '1.5rem', fontWeight: 600 }}>导入密码</h2>
-      </div>
-
-      <div className="import-layout">
-        {/* Left: Instructions */}
-        <div className="import-guide glass-panel">
-          <h3>📋 支持的导出格式</h3>
-          <p className="guide-desc">在您的浏览器中，将密码导出为 CSV 文件，然后直接将文件拖入右侧区域即可完成导入。</p>
-
-          <div className="browser-list">
-            <div className="browser-item">
-              <span className="browser-icon">🌐</span>
-              <div>
-                <div className="browser-name">Google Chrome / Edge</div>
-                <div className="browser-path">设置 → 自动填充 → 密码管理器 → ⚙️ → 导出密码</div>
-              </div>
-            </div>
-            <div className="browser-item">
-              <span className="browser-icon">🦊</span>
-              <div>
-                <div className="browser-name">Mozilla Firefox</div>
-                <div className="browser-path">about:logins → 右上角菜单 → 导出密码</div>
-              </div>
-            </div>
-            <div className="browser-item">
-              <span className="browser-icon">🔒</span>
-              <div>
-                <div className="browser-name">Bitwarden</div>
-                <div className="browser-path">设置 → 工具 → 导出密码库 → 格式选 .csv</div>
-              </div>
-            </div>
-            <div className="browser-item">
-              <span className="browser-icon">🔑</span>
-              <div>
-                <div className="browser-name">1Password</div>
-                <div className="browser-path">文件 → 导出 → 当前保险库 → CSV</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="security-notice">
-            🛡️ <strong>安全说明：</strong>CSV 文件读取完毕后，数据会立刻通过 AES-256-GCM 加密写入本地，原始文件不会被复制或保留。
+    <div className="page">
+      <div className="page-inner">
+        <div className="page-head">
+          <div>
+            <h1>导入与导出</h1>
+            <p className="page-desc">从浏览器或其它密码管理器迁移数据；导出的明文 CSV 请谨慎保管。</p>
           </div>
         </div>
 
-        {/* Right: Drop zone */}
-        <div className="import-action">
-          {status === 'idle' && (
+        {status === 'idle' && (
+          <>
             <div
-              className={`drop-zone glass-panel ${dragOver ? 'drag-over' : ''}`}
-              onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+              className={`drop-zone ${dragOver ? 'drag-over' : ''}`}
+              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const f = e.dataTransfer.files[0];
+                if (f) processFile(f);
+              }}
+              onClick={() => inputRef.current?.click()}
             >
-              <div className="drop-icon">{dragOver ? '📂' : '📥'}</div>
-              <p className="drop-title">{dragOver ? '松开以导入' : '拖入 CSV 文件'}</p>
-              <p className="drop-subtitle">或点击此区域手动选择文件</p>
+              <div className="drop-icon" style={{ margin: '0 auto' }}>
+                <Icon name="import" size={26} />
+              </div>
+              <div className="drop-title">{dragOver ? '松开以导入' : '拖入 CSV / ZIP / 7Z 文件'}</div>
+              <div className="drop-subtitle">或点击此区域选择文件</div>
               <input
-                ref={fileInputRef}
+                ref={inputRef}
                 type="file"
-                accept=".csv"
+                accept=".csv,.zip,.7z"
                 style={{ display: 'none' }}
-                onChange={handleFileChange}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) processFile(f); }}
               />
             </div>
-          )}
 
-          {status === 'loading' && (
-            <div className="status-panel glass-panel">
-              <div className="spinner" />
-              <p>正在解析并加密导入中...</p>
-            </div>
-          )}
-
-          {status === 'done' && result && (
-            <div className="status-panel glass-panel done">
-              <div className="result-icon">✅</div>
-              <h3>导入完成！</h3>
-              <div className="result-stats">
-                <div className="stat-item">
-                  <span className="stat-num">{result.total}</span>
-                  <span className="stat-label">总记录</span>
-                </div>
-                <div className="stat-item success">
-                  <span className="stat-num">{result.imported}</span>
-                  <span className="stat-label">成功导入</span>
-                </div>
-                <div className="stat-item warning">
-                  <span className="stat-num">{result.skipped}</span>
-                  <span className="stat-label">已跳过</span>
+            <section className="card" style={{ marginTop: 12 }}>
+              <div className="card-head">
+                <div className="ico"><Icon name="info" size={15} /></div>
+                <div>
+                  <h3>从哪里导出 CSV？</h3>
+                  <p>导入时会自动识别 Chrome / Edge / Firefox / Bitwarden / 1Password 的列格式。</p>
                 </div>
               </div>
+              <div className="kv"><span className="kv-label">Chrome / Edge</span><span className="kv-value">设置 → 自动填充 → 密码管理器 → 导出密码</span></div>
+              <div className="kv"><span className="kv-label">Firefox</span><span className="kv-value">about:logins → 右上角菜单 → 导出密码</span></div>
+              <div className="kv"><span className="kv-label">Bitwarden</span><span className="kv-value">设置 → 工具 → 导出密码库 → 格式选 .csv</span></div>
+              <div className="kv"><span className="kv-label">1Password</span><span className="kv-value">文件 → 导出 → 当前保险库 → CSV</span></div>
+              <div className="alert alert-info" style={{ marginTop: 12 }}>
+                <Icon name="shield" size={14} />
+                <div>CSV 读取后立刻加密写入本地密码库，原文件不会被复制或保留。</div>
+              </div>
+            </section>
 
-              {result.errors && result.errors.length > 0 && (
-                <details className="error-detail">
-                  <summary>查看跳过的条目 ({result.errors.length})</summary>
-                  <ul>
-                    {result.errors.map((e, i) => <li key={i}>{e}</li>)}
-                  </ul>
-                </details>
-              )}
+            <section className="card">
+              <div className="card-head">
+                <div className="ico"><Icon name="upload" size={15} /></div>
+                <div>
+                  <h3>导出为 CSV</h3>
+                  <p>明文导出，任何拿到文件的人都能读取其中的密码。</p>
+                </div>
+              </div>
+              <div className="form-row">
+                <label htmlFor="ex-pw">输入主密码以确认</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="ex-pw"
+                    className="input"
+                    type="password"
+                    placeholder="主密码"
+                    value={exportPw}
+                    onChange={(e) => setExportPw(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') doExport(); }}
+                  />
+                  <button className="btn btn-secondary btn-sm" onClick={doExport} disabled={exporting} style={{ flex: 'none', height: 34 }}>
+                    {exporting ? '导出中…' : '导出'}
+                  </button>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
 
-              <button className="primary-btn" onClick={reset} style={{ marginTop: '1.5rem' }}>
-                继续导入更多文件
-              </button>
+        {status === 'password' && (
+          <section className="card">
+            <div className="card-head">
+              <div className="ico"><Icon name="lock" size={15} /></div>
+              <div>
+                <h3>压缩包密码</h3>
+                <p>正在导入 {pendingFile?.name}。若文件没有密码，直接继续即可。</p>
+              </div>
             </div>
-          )}
-
-          {status === 'error' && (
-            <div className="status-panel glass-panel error">
-              <div className="result-icon">❌</div>
-              <h3>导入失败</h3>
-              <p className="error-text">{errorMsg}</p>
-              <button className="primary-btn" onClick={reset} style={{ marginTop: '1rem' }}>重试</button>
+            <div className="form-row">
+              <label htmlFor="zip-pw">解压密码</label>
+              <input
+                id="zip-pw"
+                className="input"
+                type="password"
+                placeholder="无密码可留空"
+                value={archivePw}
+                autoFocus
+                onChange={(e) => setArchivePw(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') submitArchive(); }}
+              />
             </div>
-          )}
-        </div>
+            <div className="card-actions">
+              <button className="btn btn-primary btn-sm" onClick={submitArchive}>继续导入</button>
+              <button className="btn btn-ghost btn-sm" onClick={reset}>取消</button>
+            </div>
+          </section>
+        )}
+
+        {status === 'loading' && (
+          <section className="card">
+            <div className="blocking" style={{ height: 'auto', padding: '40px 16px' }}>
+              <div className="spinner" />
+              <h3>正在解析并加密导入…</h3>
+              <p>大文件可能需要几秒。</p>
+            </div>
+          </section>
+        )}
+
+        {status === 'done' && result && (
+          <section className="card">
+            <div className="card-head">
+              <div className="ico" style={{ background: 'var(--success-soft)', color: 'var(--success)' }}>
+                <Icon name="check" size={15} />
+              </div>
+              <div>
+                <h3>导入完成</h3>
+                <p>数据已加密写入本地密码库。</p>
+              </div>
+            </div>
+
+            <div className="stats">
+              <div className="stat"><span className="stat-num">{result.total}</span><span className="stat-label">总记录</span></div>
+              <div className="stat ok"><span className="stat-num">{result.imported}</span><span className="stat-label">成功导入</span></div>
+              <div className="stat warn"><span className="stat-num">{result.skipped}</span><span className="stat-label">已跳过</span></div>
+            </div>
+
+            {result.errors?.length > 0 && (
+              <details>
+                <summary style={{ fontSize: 12, color: 'var(--text-3)', cursor: 'pointer' }}>
+                  查看跳过的条目（{result.errors.length}）
+                </summary>
+                <ul style={{ margin: '8px 0 0 18px', fontSize: 12, color: 'var(--text-3)', lineHeight: 1.7 }}>
+                  {result.errors.map((e, i) => <li key={i}>{e}</li>)}
+                </ul>
+              </details>
+            )}
+
+            <div className="card-actions">
+              <button className="btn btn-primary btn-sm" onClick={reset}>继续导入</button>
+            </div>
+          </section>
+        )}
+
+        {status === 'error' && (
+          <section className="card">
+            <div className="card-head">
+              <div className="ico" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}>
+                <Icon name="alert" size={15} />
+              </div>
+              <div>
+                <h3>导入失败</h3>
+                <p>{errorMsg}</p>
+              </div>
+            </div>
+            <div className="card-actions">
+              <button className="btn btn-secondary btn-sm" onClick={reset}>重试</button>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

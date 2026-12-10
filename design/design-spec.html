@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LocalPass UI 2.0 · 设计方案</title>
+<style>
+:root{
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --bg:#F4F6FA; --surface:#FFFFFF; --surface-2:#F7F8FB; --border:#E4E8EF; --border-2:#D2D9E3;
+  --text:#101319; --text-2:#59616F; --text-3:#737D8C;
+  --accent:#2563EB; --accent-soft:#EDF3FF; --accent-line:#C9DCFF;
+  --success:#0F7B55; --success-soft:#E7F6EF;
+  --warning:#9A5B08; --warning-soft:#FDF3E3;
+  --danger:#C92A2A; --danger-soft:#FDECEC;
+  --shadow-1:0 1px 2px rgba(16,24,40,.05);
+  --shadow-2:0 12px 32px -12px rgba(16,24,40,.18);
+}
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{
+  font-family:var(--font); background:var(--bg); color:var(--text);
+  font-size:14px; line-height:1.65; -webkit-font-smoothing:antialiased;
+}
+a{ color:var(--accent); text-decoration:none; }
+a:hover{ text-decoration:underline; }
+.wrap{ max-width:960px; margin:0 auto; padding:0 32px 96px; }
+
+/* top */
+.hero{ padding:64px 0 36px; border-bottom:1px solid var(--border); }
+.eyebrow{ display:flex; align-items:center; gap:8px; font-size:11.5px; font-weight:650; color:var(--accent); letter-spacing:.1em; margin-bottom:14px; }
+.eyebrow span{ width:22px; height:1px; background:var(--accent-line); }
+.hero h1{ font-size:36px; line-height:1.2; letter-spacing:-.03em; font-weight:700; }
+.hero p{ font-size:14.5px; color:var(--text-2); max-width:640px; margin-top:14px; }
+.hero-meta{ display:flex; flex-wrap:wrap; gap:8px; margin-top:22px; }
+.pill{ font-size:11.5px; color:var(--text-2); background:var(--surface); border:1px solid var(--border); border-radius:99px; padding:4px 11px; }
+.pill b{ color:var(--text); font-weight:600; }
+
+/* sections */
+section{ padding-top:56px; }
+.sec-head{ display:flex; align-items:baseline; gap:12px; margin-bottom:8px; }
+.sec-num{ font-family:var(--mono); font-size:12px; color:var(--accent); font-weight:600; }
+h2{ font-size:23px; letter-spacing:-.02em; font-weight:650; }
+.lede{ font-size:14px; color:var(--text-2); max-width:720px; margin-bottom:24px; }
+h3{ font-size:15px; font-weight:650; margin:28px 0 10px; letter-spacing:-.01em; }
+h4{ font-size:13px; font-weight:650; margin:20px 0 8px; color:var(--text); }
+p{ color:var(--text-2); }
+p + p{ margin-top:10px; }
+strong{ color:var(--text); font-weight:600; }
+
+/* cards */
+.card{ background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; }
+.grid{ display:grid; gap:12px; }
+.g2{ grid-template-columns:1fr 1fr; }
+.g3{ grid-template-columns:repeat(3,1fr); }
+@media (max-width:760px){ .g2,.g3{ grid-template-columns:1fr; } }
+
+/* tables */
+table{ width:100%; border-collapse:collapse; font-size:12.5px; background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+th{ text-align:left; font-weight:650; font-size:11px; letter-spacing:.05em; color:var(--text-3); background:var(--surface-2); padding:9px 12px; border-bottom:1px solid var(--border); }
+td{ padding:9px 12px; border-bottom:1px solid var(--border); color:var(--text-2); vertical-align:top; }
+tr:last-child td{ border-bottom:0; }
+td b{ color:var(--text); font-weight:600; }
+code{ font-family:var(--mono); font-size:11.5px; background:var(--surface-2); border:1px solid var(--border); border-radius:4px; padding:1px 5px; color:var(--text); }
+
+/* issue list */
+.issue{ display:flex; gap:14px; padding:14px 0; border-bottom:1px solid var(--border); }
+.issue:last-child{ border-bottom:0; }
+.issue-n{ width:22px; height:22px; flex:none; border-radius:6px; background:var(--danger-soft); color:var(--danger); font-size:11px; font-weight:650; display:grid; place-items:center; margin-top:1px; }
+.issue b{ display:block; font-size:13.5px; margin-bottom:2px; }
+.issue p{ font-size:12.5px; line-height:1.6; }
+.issue .ref{ font-family:var(--mono); font-size:11px; color:var(--text-3); display:block; margin-top:4px; }
+
+/* swatches */
+.sw-grid{ display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+@media (max-width:700px){ .sw-grid{ grid-template-columns:repeat(2,1fr); } }
+.sw{ border:1px solid var(--border); border-radius:10px; overflow:hidden; background:var(--surface); }
+.sw-chip{ height:56px; }
+.sw-meta{ padding:7px 9px; font-size:10.5px; color:var(--text-3); border-top:1px solid var(--border); }
+.sw-meta b{ display:block; font-size:11.5px; color:var(--text); font-weight:600; }
+.sw-meta code{ font-size:10px; background:none; border:0; padding:0; color:var(--text-3); }
+
+/* type specimen */
+.type-row{ display:flex; align-items:baseline; gap:16px; padding:9px 0; border-bottom:1px dashed var(--border); }
+.type-row:last-child{ border-bottom:0; }
+.type-row .k{ width:120px; flex:none; font-family:var(--mono); font-size:10.5px; color:var(--text-3); }
+
+/* component specimen */
+.spec{ background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:22px; }
+.spec + .spec{ margin-top:12px; }
+.spec-label{ font-size:10.5px; font-weight:650; letter-spacing:.08em; color:var(--text-3); margin-bottom:14px; }
+.btn{ height:31px; padding:0 11px; border-radius:8px; border:1px solid transparent; display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:550; cursor:pointer; font-family:inherit; }
+.btn-primary{ background:var(--accent); color:#fff; box-shadow:0 1px 2px rgba(37,99,235,.3); }
+.btn-secondary{ background:var(--surface); border-color:var(--border); color:var(--text); }
+.btn-ghost{ background:transparent; color:var(--text-2); }
+.btn-danger{ background:var(--danger); color:#fff; }
+.btn:disabled{ opacity:.5; cursor:not-allowed; }
+.row-demo{ display:flex; align-items:center; gap:10px; padding:7px 8px; border-radius:9px; }
+.row-demo.on{ background:var(--accent-soft); }
+.av{ width:30px;height:30px;border-radius:8.5px;display:grid;place-items:center;font-size:12.5px;font-weight:650;flex:none; }
+.field-demo{ display:flex; align-items:center; gap:10px; min-height:36px; }
+.field-demo .l{ width:66px; font-size:12px; color:var(--text-3); }
+.field-demo .v{ flex:1; font-size:13px; }
+
+/* wireframes */
+.wf{ display:flex; gap:6px; height:190px; background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:6px; }
+.wf-b{ background:var(--surface); border:1px solid var(--border); border-radius:6px; display:flex; flex-direction:column; gap:4px; padding:7px; }
+.wf-b .bar{ height:5px; border-radius:2px; background:var(--border-2); }
+.wf-b .bar.w60{ width:60%; } .wf-b .bar.w40{ width:40%; } .wf-b .bar.w80{ width:80%; }
+.wf-b .box{ flex:1; border-radius:4px; background:var(--surface-2); }
+.wf-note{ font-size:11px; color:var(--text-3); margin-top:8px; text-align:center; }
+
+/* callout */
+.callout{ display:flex; gap:12px; background:var(--accent-soft); border:1px solid var(--accent-line); border-radius:10px; padding:14px 16px; font-size:12.5px; color:#1E40AF; line-height:1.6; }
+.callout b{ color:#1E3A8A; }
+.callout.warn{ background:var(--warning-soft); border-color:#F0DCB8; color:#7A4706; }
+.callout.warn b{ color:#6B3D05; }
+
+/* checklist */
+.check{ display:flex; gap:10px; padding:9px 0; border-bottom:1px solid var(--border); font-size:12.5px; color:var(--text-2); }
+.check:last-child{ border-bottom:0; }
+.check .box{ width:15px; height:15px; border:1.5px solid var(--border-2); border-radius:4px; flex:none; margin-top:2px; }
+
+/* kbd */
+kbd{ font-family:var(--font); font-size:11px; background:var(--surface); border:1px solid var(--border); border-bottom-width:1.5px; border-radius:4px; padding:1px 5px; color:var(--text-2); }
+
+/* code block */
+pre{ background:#0F1420; color:#D7DEEA; border-radius:10px; padding:16px 18px; overflow:auto; font-family:var(--mono); font-size:11.5px; line-height:1.75; }
+pre .c{ color:#7C8AA0; }
+pre .k{ color:#8AB2FF; }
+pre .v{ color:#8CE0B4; }
+
+footer{ margin-top:56px; padding-top:20px; border-top:1px solid var(--border); font-size:11.5px; color:var(--text-3); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow"><span></span>LocalPass · UI DESIGN SPEC v2.0</div>
+    <h1>把密码库从「列表页」<br/>重构成一个可工作的保险库</h1>
+    <p>本方案基于当前仓库的真实实现（Wails v2 + React 19 + Vite，<code>frontend/src</code>）做增量重构，不改变任何 Go 端接口与数据模型。目标是让高频路径「找到 → 复制」更短，让界面从视觉装饰回到信息秩序。</p>
+    <div class="hero-meta">
+      <span class="pill">平台 <b>macOS / Windows 桌面</b></span>
+      <span class="pill">基线 <b>WCAG 2.1 AA</b></span>
+      <span class="pill">布局 <b>三栏主从</b></span>
+      <span class="pill">主题 <b>浅色优先 + 深色</b></span>
+      <span class="pill"><a href="./prototype.html">→ 打开交互原型</a></span>
+    </div>
+  </header>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">01</span><h2>现状诊断</h2></div>
+    <p class="lede">按 Nielsen 可用性启发式走查现有界面，问题集中在「结构」而非「皮肤」。以下 8 条均可在代码中定位。</p>
+    <div class="card">
+      <div class="issue">
+        <div class="issue-n">1</div>
+        <div><b>导航是 8 个平行项，浏览与维护混在一起</b>
+          <p>「全部密码 / 收藏 / 回收站」是内容浏览，「导入 / 同步 / 插件 / 日志 / 设置」是配置维护，却拥有相同的视觉权重与位置，用户无法建立心智分组。</p>
+          <span class="ref">App.tsx: 184–240</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">2</div>
+        <div><b>只有列表，没有详情，信息被压进卡片</b>
+          <p>查看密码要把内容「展开」在卡片内部，编辑要把整张表单插到列表上方，列表位置被顶走。用户失去上下文，返回时还要重新滚动定位。</p>
+          <span class="ref">PasswordsView.tsx: 564–751, 814–851</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">3</div>
+        <div><b>卡片密度对密码库不成立</b>
+          <p>每张卡片 1.25rem 内边距 + 标题 + 账号 + 时间戳 + 操作区，单屏仅容纳 6–8 条。密码库的典型规模是 100+ 条，当前结构会让「找一条」变成持续滚动。</p>
+          <span class="ref">PasswordsView.css: 116–129</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">4</div>
+        <div><b>玻璃拟态 + 深色底，让安全产品显得嘈杂</b>
+          <p>背景径向渐变、半透明面板、悬停位移叠加，视觉噪声高于信息本身。且 <code>.mac-sheet</code> 把颜色写死为浅色文字 + 深色底，一旦引入浅色主题就会失效。</p>
+          <span class="ref">style.css: 34–56；PasswordsView.css: 321–347</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">5</div>
+        <div><b>Emoji 当图标，跨平台不一致且无无障碍语义</b>
+          <p>🔑 ⭐ 🗑️ 👁️ 👤 ✏️ 🎲 📷 在 macOS / Windows 渲染差异明显，无法统一线宽与对齐，也没有 <code>aria-label</code>，读屏只能读出表情名称。</p>
+          <span class="ref">PasswordsView.tsx: 883–916；App.tsx: 191–240</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">6</div>
+        <div><b>约六成布局由内联 style 决定</b>
+          <p>同一个文件里同时存在 CSS 类、内联对象、硬编码色值（<code>#10b981</code>、<code>rgba(255,255,255,0.1)</code>）。改一处间距要翻遍 JSX，无法沉淀设计令牌。</p>
+          <span class="ref">PasswordsView.tsx: 546–554, 572–605, 767–782</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">7</div>
+        <div><b>没有键盘路径</b>
+          <p>导航项是 <code>div onClick</code>，不可聚焦、不能 Tab 到达；搜索、新建、锁定都没有快捷键。桌面端用户会本能地按 ⌘F / ⌘N。</p>
+          <span class="ref">App.tsx: 190–240</span></div>
+      </div>
+      <div class="issue">
+        <div class="issue-n">8</div>
+        <div><b>反馈层级混乱</b>
+          <p>「手动同步」是低频维护动作，却常驻在密码列表主操作位，与「新建密码」争夺注意力；Toast 固定顶部居中，会遮住列表标题。</p>
+          <span class="ref">PasswordsView.tsx: 542–562</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">02</span><h2>设计方向</h2></div>
+    <p class="lede">命名为 <strong>Calm Vault（沉静保险库）</strong>：界面应该像一间整理好的档案室——安静、可预测、随手可取。装饰让位于秩序。</p>
+    <div class="grid g3">
+      <div class="card"><h4 style="margin-top:0">① 一条路径只做一件事</h4><p style="font-size:12.5px">浏览时列表与详情同屏；创建/编辑才进入抽屉。不再用一张表单挤走列表。</p></div>
+      <div class="card"><h4 style="margin-top:0">② 身份信息优先于装饰</h4><p style="font-size:12.5px">标题、账号、站点是第一层；2FA、通行密钥、风险状态是第二层；其余收进详情。</p></div>
+      <div class="card"><h4 style="margin-top:0">③ 危险动作永远可逆</h4><p style="font-size:12.5px">删除进回收站、改密留版本、密码 12 秒自动隐藏、剪贴板 60 秒清除——每条都给出可见承诺。</p></div>
+    </div>
+    <div class="callout" style="margin-top:16px">
+      <div><b>为什么是浅色优先？</b> 密码管理器多在白天、办公与家庭环境使用，浅色底能让 12–13px 的账号信息更易读；深色作为跟随系统的对等主题，而不是默认皮肤。两套共用同一组语义令牌，切换零成本。</div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">03</span><h2>信息架构</h2></div>
+    <p class="lede">把 8 个平级入口重排为「库 / 分类 / 工具」三组，高频在前，低频收进页脚。列表内的筛选降级为 chips，避免与左侧分类重复。</p>
+
+    <div class="grid g2">
+      <div>
+        <div class="wf">
+          <div class="wf-b" style="width:34%">
+            <div class="bar w60"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+            <div class="bar" style="margin-top:auto"></div><div class="bar w60"></div>
+          </div>
+          <div class="wf-b" style="flex:1">
+            <div class="bar w40"></div><div class="bar w80" style="background:#2563EB"></div>
+            <div class="box"></div>
+          </div>
+        </div>
+        <div class="wf-note">现在：平铺导航 + 卡片流，无详情</div>
+      </div>
+      <div>
+        <div class="wf">
+          <div class="wf-b" style="width:22%">
+            <div class="bar w60"></div><div class="bar"></div><div class="bar"></div>
+            <div class="bar" style="margin-top:6px;opacity:.5"></div><div class="bar" style="opacity:.5"></div>
+          </div>
+          <div class="wf-b" style="width:36%">
+            <div class="bar w60"></div><div class="bar w80"></div><div class="bar w40"></div>
+            <div class="box" style="border:1px solid #C9DCFF;background:#EDF3FF"></div>
+          </div>
+          <div class="wf-b" style="flex:1">
+            <div class="bar w40"></div><div class="bar w60"></div>
+            <div class="bar" style="margin-top:8px"></div><div class="bar w80"></div><div class="bar w60"></div>
+          </div>
+        </div>
+        <div class="wf-note">重构后：分组导航 + 列表 + 详情同屏</div>
+      </div>
+    </div>
+
+    <h3>导航结构</h3>
+    <table>
+      <tr><th style="width:110px">分组</th><th>条目</th><th style="width:220px">说明</th></tr>
+      <tr><td><b>密码库</b></td><td>全部项目 · 收藏 · 最近使用 · 回收站</td><td>日常浏览路径，按使用频次排序</td></tr>
+      <tr><td><b>分类</b></td><td>登录 · 通行密钥 · 安全笔记 · 银行卡</td><td>对应 <code>type</code> 字段，替代顶部类型筛选</td></tr>
+      <tr><td><b>工具</b></td><td>安全体检 · 导入与导出</td><td>弱密码/复用密码聚合，低频但价值高</td></tr>
+      <tr><td><b>页脚</b></td><td>同步状态 · 外观 · 设置 · 锁定</td><td>常驻状态 + 全局动作，不占导航权重</td></tr>
+    </table>
+
+    <h3>列表内筛选（chips）</h3>
+    <p>仅在「全部项目」出现：<b>全部 / 有 2FA / 弱密码 / 支持通行密钥</b>。「TOTP」从原来的类型筛选改为属性筛选——它本来就不是一种条目类型，代码里已有 <code>p.totpSecret</code> 判定，语义更准确。</p>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">04</span><h2>布局与栅格</h2></div>
+    <p class="lede">三栏固定主从：导航 238px、列表 348px、详情自适应（最小 440px）。窗口 ≥ 1180px 保持三栏，960–1180px 收窄两侧，&lt; 960px 折叠为单栏。</p>
+    <table>
+      <tr><th style="width:150px">区域</th><th style="width:120px">尺寸</th><th>内部节奏</th></tr>
+      <tr><td><b>侧边导航</b></td><td>238px</td><td>左右 10px 内边距，行高 31px，组间距 14px，页脚吸底</td></tr>
+      <tr><td><b>列表栏</b></td><td>348px</td><td>头部 16px 内边距，搜索 34px，行高 46px，行圆角 9px</td></tr>
+      <tr><td><b>详情栏</b></td><td>≥ 440px</td><td>标题区 22/26px，分区上下 16px，字段行 36px</td></tr>
+      <tr><td><b>抽屉</b></td><td>430px</td><td>覆盖详情栏，右侧滑入，300ms 缓出曲线</td></tr>
+    </table>
+    <div class="callout warn" style="margin-top:16px">
+      <div><b>关键取舍：</b>新建/编辑不使用居中弹窗。桌面端表单字段多（标题、账号、密码、网址、TOTP、备注、标签），居中弹窗会遮住上下文且高度不稳；右侧抽屉保留列表可见，关闭后仍停在原位置。</div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">05</span><h2>设计令牌</h2></div>
+    <p class="lede">全部以 CSS 变量落地，替换现有 <code>style.css</code> 中的玻璃拟态变量。<code>[data-theme="dark"]</code> 只重映射语义层，组件无需写第二套样式。</p>
+
+    <h3>语义色 · 浅色</h3>
+    <div class="sw-grid">
+      <div class="sw"><div class="sw-chip" style="background:#FFFFFF"></div><div class="sw-meta"><b>surface</b><code>#FFFFFF</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#F7F8FB"></div><div class="sw-meta"><b>sidebar / surface-2</b><code>#F7F8FB</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#E4E8EF"></div><div class="sw-meta"><b>border</b><code>#E4E8EF</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#101319"></div><div class="sw-meta"><b>text</b><code>#101319</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#59616F"></div><div class="sw-meta"><b>text-2</b><code>#59616F</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#737D8C"></div><div class="sw-meta"><b>text-3</b><code>#737D8C</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#2563EB"></div><div class="sw-meta"><b>accent</b><code>#2563EB</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#EDF3FF"></div><div class="sw-meta"><b>accent-soft</b><code>#EDF3FF</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#0F7B55"></div><div class="sw-meta"><b>success</b><code>#0F7B55</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#9A5B08"></div><div class="sw-meta"><b>warning</b><code>#9A5B08</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#C92A2A"></div><div class="sw-meta"><b>danger</b><code>#C92A2A</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#F4F6FA"></div><div class="sw-meta"><b>app bg</b><code>#F4F6FA</code></div></div>
+    </div>
+
+    <h3>语义色 · 深色</h3>
+    <div class="sw-grid">
+      <div class="sw"><div class="sw-chip" style="background:#161B23"></div><div class="sw-meta"><b>surface</b><code>#161B23</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#11151C"></div><div class="sw-meta"><b>sidebar</b><code>#11151C</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#262E3A"></div><div class="sw-meta"><b>border</b><code>#262E3A</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#E9EDF3"></div><div class="sw-meta"><b>text</b><code>#E9EDF3</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#A2ACBB"></div><div class="sw-meta"><b>text-2</b><code>#A2ACBB</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#818B9B"></div><div class="sw-meta"><b>text-3</b><code>#818B9B</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#6C9BFF"></div><div class="sw-meta"><b>accent</b><code>#6C9BFF</code></div></div>
+      <div class="sw"><div class="sw-chip" style="background:#0B0E13"></div><div class="sw-meta"><b>app bg</b><code>#0B0E13</code></div></div>
+    </div>
+
+    <h3>字体阶梯</h3>
+    <p style="margin-bottom:10px">沿用系统字体栈（macOS 走 SF Pro / 苹方，Windows 回退微软雅黑），不加载外部字体——Wails 应用离线运行，Google Fonts 会带来首屏空白。密钥、卡号、验证码使用等宽字体，便于逐字符核对。</p>
+    <div class="spec" style="padding:16px 22px">
+      <div class="type-row"><span class="k">19 / 650 · 标题</span><span style="font-size:19px;font-weight:650;letter-spacing:-.02em">GitHub</span></div>
+      <div class="type-row"><span class="k">16.5 / 650 · 栏目标题</span><span style="font-size:16.5px;font-weight:650">全部项目</span></div>
+      <div class="type-row"><span class="k">13 / 550 · 行标题</span><span style="font-size:13px;font-weight:550">dev@local.pass</span></div>
+      <div class="type-row"><span class="k">12.5 / 400 · 正文</span><span style="font-size:12.5px;color:#59616F">主账号，已启用双因素认证。</span></div>
+      <div class="type-row"><span class="k">11 / 400 · 辅助</span><span style="font-size:11px;color:#737D8C">最近修改 2 小时前 · 版本 v7</span></div>
+      <div class="type-row"><span class="k">23 / 600 · 等宽数字</span><span style="font-family:ui-monospace,monospace;font-size:23px;font-weight:600;letter-spacing:.12em">441 569</span></div>
+    </div>
+    <p style="font-size:12.5px;margin-top:10px">行高：正文 1.65，列表行标题 1.35，按钮 1。<strong>不使用 12px 以下的中文正文</strong>——现有界面 0.65rem（10.4px）的时间戳在 Retina 下已难以辨认。</p>
+
+    <h3>间距 · 圆角 · 阴影 · 动效</h3>
+    <div class="grid g2">
+      <div class="card">
+        <div class="spec-label">SPACING · 4 的倍数</div>
+        <div style="display:flex;align-items:flex-end;gap:10px">
+          <div style="text-align:center"><div style="width:4px;height:4px;background:#2563EB;border-radius:2px;margin:0 auto 5px"></div><span style="font-size:10px;color:#737D8C">4</span></div>
+          <div style="text-align:center"><div style="width:8px;height:8px;background:#2563EB;border-radius:2px;margin:0 auto 5px"></div><span style="font-size:10px;color:#737D8C">8</span></div>
+          <div style="text-align:center"><div style="width:12px;height:12px;background:#2563EB;border-radius:2px;margin:0 auto 5px"></div><span style="font-size:10px;color:#737D8C">12</span></div>
+          <div style="text-align:center"><div style="width:16px;height:16px;background:#2563EB;border-radius:2px;margin:0 auto 5px"></div><span style="font-size:10px;color:#737D8C">16</span></div>
+          <div style="text-align:center"><div style="width:24px;height:24px;background:#2563EB;border-radius:3px;margin:0 auto 5px"></div><span style="font-size:10px;color:#737D8C">24</span></div>
+          <div style="text-align:center"><div style="width:32px;height:32px;background:#2563EB;border-radius:4px;margin:0 auto 5px"></div><span style="font-size:10px;color:#737D8C">32</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="spec-label">RADIUS · 控件 8 / 卡片 10–12 / 弹层 14</div>
+        <div style="display:flex;gap:10px">
+          <div style="width:46px;height:34px;background:#EDF3FF;border:1px solid #C9DCFF;border-radius:8px;display:grid;place-items:center;font-size:10px;color:#2563EB">8</div>
+          <div style="width:52px;height:34px;background:#EDF3FF;border:1px solid #C9DCFF;border-radius:10px;display:grid;place-items:center;font-size:10px;color:#2563EB">10</div>
+          <div style="width:58px;height:34px;background:#EDF3FF;border:1px solid #C9DCFF;border-radius:12px;display:grid;place-items:center;font-size:10px;color:#2563EB">12</div>
+          <div style="width:64px;height:34px;background:#EDF3FF;border:1px solid #C9DCFF;border-radius:14px;display:grid;place-items:center;font-size:10px;color:#2563EB">14</div>
+        </div>
+      </div>
+    </div>
+    <pre style="margin-top:12px"><span class="c">/* 动效：只用于状态变化，不做入场表演 */</span>
+<span class="k">--ease-out</span>:    cubic-bezier(.16, 1, .3, 1);  <span class="c">/* 抽屉、弹层 */</span>
+<span class="k">--dur-fast</span>:    140ms;   <span class="c">/* hover / focus */</span>
+<span class="k">--dur-base</span>:    200ms;   <span class="c">/* 主题切换、Toast */</span>
+<span class="k">--dur-slow</span>:    300ms;   <span class="c">/* 抽屉滑入 */</span>
+
+<span class="c">/* 阴影只有三级，避免玻璃拟态的浑浊 */</span>
+<span class="k">--shadow-1</span>: 0 1px 2px rgba(16,24,40,.05);              <span class="c">/* 选中导航、卡片 */</span>
+<span class="k">--shadow-2</span>: 0 4px 14px -4px rgba(16,24,40,.12);      <span class="c">/* 悬浮层 */</span>
+<span class="k">--shadow-3</span>: 0 20px 48px -12px rgba(16,24,40,.24);    <span class="c">/* 抽屉、弹窗 */</span></pre>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">06</span><h2>组件规范</h2></div>
+    <p class="lede">首批只需 9 个基础组件即可覆盖现有 8 个页面，替换掉散落的内联样式。</p>
+
+    <div class="spec">
+      <div class="spec-label">BUTTON · 4 变体 × 2 尺寸，最小可点区 44×44（视觉尺寸可更小，用 padding 补足）</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn btn-primary">新建项目</button>
+        <button class="btn btn-secondary">编辑</button>
+        <button class="btn btn-ghost">取消</button>
+        <button class="btn btn-danger">删除</button>
+        <button class="btn btn-secondary" disabled>同步中…</button>
+        <span style="width:1px;height:22px;background:var(--border);margin:0 4px"></span>
+        <button class="btn btn-primary" style="height:27px;font-size:11.5px">小尺寸</button>
+      </div>
+    </div>
+
+    <div class="spec">
+      <div class="spec-label">LIST ROW · 46px，标题 13/550，副标题 11/400，右侧仅承载状态图标</div>
+      <div class="row-demo on">
+        <span class="av" style="background:#EDF3FF;color:#2563EB">G</span>
+        <span style="flex:1"><b style="display:block;font-size:12.5px;font-weight:550">GitHub</b><span style="font-size:11px;color:#737D8C">dev@local.pass</span></span>
+        <span style="color:#737D8C;font-size:11px">⏱</span>
+      </div>
+      <div class="row-demo">
+        <span class="av" style="background:#FFF0EB;color:#F24E1E">F</span>
+        <span style="flex:1"><b style="display:block;font-size:12.5px;font-weight:550">Figma</b><span style="font-size:11px;color:#737D8C">designer@studio.cn</span></span>
+        <span style="color:#737D8C;font-size:11px">⏱</span>
+      </div>
+      <div class="row-demo">
+        <span class="av" style="background:#FDF3E3;color:#9A5B08">招</span>
+        <span style="flex:1"><b style="display:block;font-size:12.5px;font-weight:550">招商银行</b><span style="font-size:11px;color:#737D8C">尾号 6688</span></span>
+        <span style="color:#9A5B08;font-size:11px">⚠</span>
+      </div>
+    </div>
+
+    <div class="spec">
+      <div class="spec-label">FIELD · 标签 66px 定宽，值可选中，悬停出现复制/显示</div>
+      <div class="field-demo"><span class="l">用户名</span><span class="v">dev@local.pass</span></div>
+      <div class="field-demo"><span class="l">密码</span><span class="v" style="letter-spacing:.18em;color:#59616F">••••••••••••</span></div>
+      <div class="field-demo"><span class="l">网站</span><span class="v" style="font-size:12.5px">https://github.com</span></div>
+    </div>
+
+    <h3>组件清单</h3>
+    <table>
+      <tr><th style="width:150px">组件</th><th>关键规则</th></tr>
+      <tr><td><b>Button</b></td><td>主操作每屏最多 1 个；<code>:focus-visible</code> 2px 外描边；禁用不改变布局</td></tr>
+      <tr><td><b>Input / Textarea</b></td><td>焦点描边 + 3px 柔光；标签常驻不靠 placeholder；错误文案在下方 11px</td></tr>
+      <tr><td><b>Chip</b></td><td>单选，24px 高；选中用 <code>accent-soft</code> + 描边，不用实心蓝（避免与主按钮抢焦点）</td></tr>
+      <tr><td><b>ListRow</b></td><td>整行可点、可用 ↑↓ 移动、Enter 进入；选中底色 + 保持文字对比度</td></tr>
+      <tr><td><b>Avatar</b></td><td>品牌色 13% 混合底色 + 品牌色首字；深色模式提至 24%</td></tr>
+      <tr><td><b>Segmented</b></td><td>条目类型切换；编辑态锁定类型（改类型会破坏 identityKey）</td></tr>
+      <tr><td><b>TotpRing</b></td><td>图形化剩余秒数，配「N 秒后刷新」文案；点击整块复制</td></tr>
+      <tr><td><b>Dialog</b></td><td>仅用于破坏性确认，标题 + 后果说明 + 取消在左/危险在右</td></tr>
+      <tr><td><b>Toast</b></td><td>底部居中，2.4s 自动消失，文案含后续承诺（如「60 秒后清除」）</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">07</span><h2>关键流程</h2></div>
+
+    <h3>① 查找并复制密码（最高频）</h3>
+    <table>
+      <tr><th style="width:120px">步骤</th><th>现有实现</th><th>重构后</th></tr>
+      <tr><td><b>定位</b></td><td>鼠标滚动卡片列表</td><td><kbd>⌘K</kbd> → 输入 → <kbd>↓</kbd> 选中</td></tr>
+      <tr><td><b>查看</b></td><td>点卡片上的 👁️，内容展开在卡片内</td><td>右侧详情常驻，无需动作</td></tr>
+      <tr><td><b>复制</b></td><td>点 🔑 图标（无文字提示）</td><td>悬停密码行 → 复制图标；或 <kbd>⌘C</kbd></td></tr>
+      <tr><td><b>善后</b></td><td>60 秒清剪贴板，无提示</td><td>Toast 明示「已复制 · 60 秒后自动清除」</td></tr>
+    </table>
+    <p style="margin-top:10px">净效果：<strong>从「滚动 + 展开 + 找图标」变为「两次击键 + 一次点击」</strong>，且无需离开当前条目就能看到 2FA 与备注。</p>
+
+    <h3>② 新建 / 编辑</h3>
+    <p>点「新建」或按 <kbd>⌘N</kbd> → 右侧抽屉滑入，列表保持原位 → 类型默认「登录」，密码框旁提供生成器（18 位，排除易混字符）→ 实时强度条 → <kbd>Esc</kbd> 关闭不保存，保存后自动选中新条目并回到列表原位。</p>
+    <p><strong>为什么不是整页表单：</strong>现有实现把表单插到列表上方，关闭后滚动位置丢失；用户常常「照着旧条目填新条目」，同屏对照能显著减少来回切换。</p>
+
+    <h3>③ 解锁与锁定</h3>
+    <p>解锁页去掉渐变标题，改为居中的品牌标记 + 单输入框 + 主按钮 + 触控 ID 次按钮，并明示「主密码不会被上传」。锁定入口固定在侧栏页脚（<kbd>⌘L</kbd>），锁定后整个窗口被锁屏层覆盖，不残留任何条目信息。</p>
+
+    <h3>④ 风险处理</h3>
+    <p>安全体检聚合弱密码与复用密码。条目详情顶部出现一次性警示条（不重复弹窗），提供「更换」直达编辑抽屉；密码生成后强度条即时变绿，无需额外确认。</p>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">08</span><h2>无障碍与键盘</h2></div>
+    <p class="lede">目标 WCAG 2.1 AA：正文对比度 ≥ 4.5:1，图标/边框 ≥ 3:1，所有功能可纯键盘完成。</p>
+    <div class="grid g2">
+      <div class="card">
+        <div class="spec-label">对比度实测</div>
+        <table style="border:0">
+          <tr><td style="border:0;padding-left:0"><span style="display:inline-block;width:12px;height:12px;background:#101319;border-radius:3px;vertical-align:-1px"></span> text / surface</td><td style="border:0;text-align:right"><b>18.9 : 1</b></td></tr>
+          <tr><td style="border:0;padding-left:0"><span style="display:inline-block;width:12px;height:12px;background:#59616F;border-radius:3px;vertical-align:-1px"></span> text-2 / surface</td><td style="border:0;text-align:right"><b>6.4 : 1</b></td></tr>
+          <tr><td style="border:0;padding-left:0"><span style="display:inline-block;width:12px;height:12px;background:#737D8C;border-radius:3px;vertical-align:-1px"></span> text-3 / surface</td><td style="border:0;text-align:right"><b>4.6 : 1</b></td></tr>
+          <tr><td style="border:0;padding-left:0"><span style="display:inline-block;width:12px;height:12px;background:#2563EB;border-radius:3px;vertical-align:-1px"></span> accent / surface</td><td style="border:0;text-align:right"><b>5.2 : 1</b></td></tr>
+          <tr><td style="border:0;padding-left:0"><span style="display:inline-block;width:12px;height:12px;background:#0F7B55;border-radius:3px;vertical-align:-1px"></span> success / soft</td><td style="border:0;text-align:right"><b>4.7 : 1</b></td></tr>
+          <tr><td style="border:0;padding-left:0"><span style="display:inline-block;width:12px;height:12px;background:#9A5B08;border-radius:3px;vertical-align:-1px"></span> warning / soft</td><td style="border:0;text-align:right"><b>5.1 : 1</b></td></tr>
+        </table>
+        <p style="font-size:11.5px;margin-top:8px">现有界面大量使用 <code>rgba(255,255,255,.5)</code> 作为图标色，在深底上约 2.9:1，未达标——这是必须替换的一项。</p>
+      </div>
+      <div class="card">
+        <div class="spec-label">快捷键映射</div>
+        <table style="border:0">
+          <tr><td style="border:0;padding-left:0"><kbd>⌘K</kbd></td><td style="border:0">聚焦搜索</td></tr>
+          <tr><td style="border:0;padding-left:0"><kbd>↑</kbd> <kbd>↓</kbd></td><td style="border:0">在列表中移动选中项</td></tr>
+          <tr><td style="border:0;padding-left:0"><kbd>Enter</kbd></td><td style="border:0">进入详情 / 提交表单</td></tr>
+          <tr><td style="border:0;padding-left:0"><kbd>⌘C</kbd></td><td style="border:0">复制当前字段（密码优先）</td></tr>
+          <tr><td style="border:0;padding-left:0"><kbd>⌘N</kbd></td><td style="border:0">新建项目</td></tr>
+          <tr><td style="border:0;padding-left:0"><kbd>⌘L</kbd></td><td style="border:0">锁定密码库</td></tr>
+          <tr><td style="border:0;padding-left:0"><kbd>Esc</kbd></td><td style="border:0">关闭抽屉 / 弹层</td></tr>
+        </table>
+        <p style="font-size:11.5px;margin-top:8px">导航项改用 <code>&lt;button&gt;</code>，列表项同理；焦点环统一 2px accent，不加 <code>outline:none</code>。</p>
+      </div>
+    </div>
+    <div class="grid g3" style="margin-top:12px">
+      <div class="card"><h4 style="margin-top:0">触控目标</h4><p style="font-size:12px">图标按钮视觉 26–30px，点击热区扩至 36–44px；列表整行可点，避免「只有小图标可点」。</p></div>
+      <div class="card"><h4 style="margin-top:0">动效偏好</h4><p style="font-size:12px">支持 <code>prefers-reduced-motion</code>，关闭位移与缩放，仅保留透明度变化。</p></div>
+      <div class="card"><h4 style="margin-top:0">读屏语义</h4><p style="font-size:12px">图标按钮必须有 <code>aria-label</code>；密码字段标 <code>aria-live</code> 提示显隐状态；风险条用 <code>role="status"</code>。</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">09</span><h2>落地映射</h2></div>
+    <p class="lede">不改 Go 端与 Wails 绑定，纯前端重构。建议按下列顺序分三批提交，每批都可独立运行。</p>
+    <table>
+      <tr><th style="width:250px">文件</th><th>动作</th></tr>
+      <tr><td><code>src/style.css</code></td><td>重写为令牌层：语义色双主题、字体栈、间距/圆角/阴影/动效变量；删除 <code>@import</code> Google Fonts 与玻璃拟态变量</td></tr>
+      <tr><td><code>src/App.tsx</code></td><td>拆为 <code>AppShell</code> + <code>Sidebar</code>；导航改 <code>&lt;button&gt;</code> 并分组；统一键盘绑定与锁定层</td></tr>
+      <tr><td><code>src/components/PasswordsView.tsx</code></td><td>拆为 <code>ItemListPane</code>（搜索/chips/列表）、<code>ItemDetailPane</code>（字段/TOTP/备注）、<code>ItemDrawer</code>（新建/编辑表单）；删除约 60% 内联样式</td></tr>
+      <tr><td><code>src/components/PasswordsView.css</code></td><td>拆为 <code>components.css</code>（通用）+ <code>detail.css</code>；<code>.mac-sheet</code> 改为令牌驱动的 Dialog</td></tr>
+      <tr><td><code>SettingsView / SyncView / ImportView</code></td><td>表单控件统一替换为 Input / Button / Segmented；去掉各自的硬编码深色适配</td></tr>
+      <tr><td><code>src/components/ui/</code></td><td>新增 Button、Input、Chip、ListRow、Avatar、Badge、Dialog、Toast、TotpRing、EmptyState</td></tr>
+      <tr><td><code>src/components/icons.tsx</code></td><td>新增 24px 线性图标集（stroke 1.7），替换全部 emoji</td></tr>
+      <tr><td><code>src/components/HealthView.tsx</code></td><td>新增安全体检页：聚合 <code>weak / reused</code>，复用列表与详情组件</td></tr>
+    </table>
+
+    <h3>三批提交建议</h3>
+    <table>
+      <tr><th style="width:90px">批次</th><th>范围</th><th style="width:220px">可验证结果</th></tr>
+      <tr><td><b>P0</b></td><td>令牌层 + 图标集 + 按钮/输入组件</td><td>视觉基线统一，浅深色可切换</td></tr>
+      <tr><td><b>P1</b></td><td>三栏壳 + 列表/详情拆分 + 抽屉</td><td>核心路径跑通，旧代码下线</td></tr>
+      <tr><td><b>P2</b></td><td>安全体检 + 键盘/无障碍收尾</td><td>AA 自查通过，快捷键可用</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-num">10</span><h2>验收清单</h2></div>
+    <div class="card">
+      <div class="check"><div class="box"></div><div>键盘 Tab 可从导航 → 搜索 → 列表 → 详情完整走通，焦点环始终可见</div></div>
+      <div class="check"><div class="box"></div><div>浅色与深色下所有正文对比度 ≥ 4.5:1，图标与描边 ≥ 3:1</div></div>
+      <div class="check"><div class="box"></div><div>无 <code>style={{...}}</code> 布局代码残留于页面组件（仅允许动态品牌色）</div></div>
+      <div class="check"><div class="box"></div><div>无 emoji 作为功能图标；每个图标按钮具备 <code>aria-label</code></div></div>
+      <div class="check"><div class="box"></div><div>列表 200 条时滚动稳定，选中项在切换视图后不丢失滚动位置</div></div>
+      <div class="check"><div class="box"></div><div>新建/编辑抽屉打开时列表仍可见，<kbd>Esc</kbd> 关闭不保存且无副作用</div></div>
+      <div class="check"><div class="box"></div><div>密码显示 12 秒后自动回到掩码；剪贴板清除有 Toast 明示</div></div>
+      <div class="check"><div class="box"></div><div>窗口 960px / 1180px / 1440px 三档无溢出、无横向滚动</div></div>
+      <div class="check"><div class="box"></div><div>窗口失焦或超时自动锁定后，DOM 中不残留任何明文密码</div></div>
+      <div class="check"><div class="box"></div><div>系统开启「减弱动态效果」时，抽屉不做位移，仅淡入</div></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>LocalPass UI Design Spec v2.0 · 基于仓库当前实现整理</span>
+    <span><a href="./prototype.html">交互原型 →</a></span>
+  </footer>
+</div>
+</body>
+</html>

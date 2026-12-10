@@ -1,0 +1,325 @@
+name: release
+
+# 打 tag 即出三平台安装包 + 扩展 zip + 校验和，并自动建 GitHub Release：
+#   git tag v2.1.16 && git push origin v2.1.16
+#
+# workflow_dispatch 只跑构建、不发布（ref 不是 tag 时 publish 会被跳过），用来验证三平台链路。
+# 签名相关 Secrets 全都不配也能出包，只是产物未签名（见 docs/PACKAGING.md）。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: '1.25'
+  NODE_VERSION: '22'
+  WAILS_VERSION: v2.13.0
+
+jobs:
+  guard:
+    name: 版本一致性
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # tag 与 main.go / 扩展 manifest 必须对得上，否则打出来的包会「名字是 v2.1.16、里面是 2.1.15」
+      - name: 校验 tag ↔ appVersion ↔ 扩展版本
+        run: ./scripts/check-version.sh "${GITHUB_REF_NAME}"
+
+  test:
+    name: 单元测试
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: go test
+        env:
+          HOME: ${{ runner.temp }}
+        run: go test -timeout 900s ./...
+
+  macos:
+    name: macOS dmg（universal）
+    needs: [guard, test]
+    runs-on: macos-14
+    timeout-minutes: 45
+    env:
+      # 可选：签名 + 公证。三个 APPLE_* 与证书都留空时脚本自动出 adhoc 包。
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装 wails
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/wails" version
+
+      # 有证书才导入：临时 keychain 只活在这一个 job 里，结束（含失败）时删掉
+      - name: 导入 Developer ID 证书
+        if: env.MACOS_CERT_P12 != ''
+        run: |
+          set -euo pipefail
+          KEYCHAIN="${RUNNER_TEMP}/build.keychain-db"
+          CERT="${RUNNER_TEMP}/cert.p12"
+          echo "${MACOS_CERT_P12}" | base64 --decode > "${CERT}"
+          security create-keychain -p actions "${KEYCHAIN}"
+          security set-keychain-settings -lut 1800 "${KEYCHAIN}"
+          security unlock-keychain -p actions "${KEYCHAIN}"
+          security import "${CERT}" -k "${KEYCHAIN}" -P "${MACOS_CERT_PASSWORD}" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "${KEYCHAIN}" >/dev/null
+          security list-keychains -d user -s "${KEYCHAIN}" $(security list-keychains -d user | tr -d '"')
+          rm -f "${CERT}"
+          echo "证书已导入，可用身份："
+          security find-identity -v -p codesigning "${KEYCHAIN}"
+
+      - name: 打包 dmg
+        run: |
+          set -euo pipefail
+          ARGS=(--arch universal)
+          if [ -n "${SIGN_IDENTITY}" ]; then ARGS+=(--sign "${SIGN_IDENTITY}"); fi
+          if [ -n "${SIGN_IDENTITY}" ] && [ -n "${APPLE_ID}" ]; then ARGS+=(--notarize); fi
+          ./scripts/package-macos.sh "${ARGS[@]}"
+
+      - name: 清理临时 keychain
+        if: always()
+        run: security delete-keychain "${RUNNER_TEMP}/build.keychain-db" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows 安装包（NSIS）
+    needs: [guard, test]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装 wails + gcc + NSIS
+        shell: pwsh
+        run: |
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$env:WAILS_VERSION"
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$(go env GOPATH)\bin\wails.exe" version
+
+          # wails 强制 CGO_ENABLED=1，会编 runtime/cgo；Windows 上 C 编译器就是 mingw 的 gcc，
+          # 少了它报 `cgo: C compiler "gcc" not found`（依赖里没有 cgo 包也一样）。
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+            $gcc = Get-ChildItem "C:\ProgramData\chocolatey\lib\mingw" -Recurse -Filter gcc.exe -ErrorAction SilentlyContinue |
+                   Select-Object -First 1
+            if (-not $gcc) { throw "mingw 装完了还是找不到 gcc.exe" }
+            $gcc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:Path = "$($gcc.DirectoryName);$env:Path"
+          }
+          gcc --version | Select-Object -First 1
+
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          makensis -VERSION
+
+      - name: 打包安装程序
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/package-windows.ps1 -Arch amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/*.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux deb
+    needs: [guard, test]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装 wails
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/wails" version
+
+      # wails 强制 CGO_ENABLED=1（会编 runtime/cgo），必须有 gcc；
+      # 但没有链接 GTK/WebKit，编译期不需要任何 -dev 包，运行期依赖由 deb 的 Depends 声明。
+      - name: 安装 C 编译器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          gcc --version | head -1
+
+      - name: 打包 deb
+        run: ./scripts/package-linux.sh --no-docker
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  extension:
+    name: 浏览器扩展 zip
+    needs: [guard]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 打包扩展
+        run: ./scripts/package-extension.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension-zip
+          path: dist/LocalPass-Extension-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: 发布 GitHub Release
+    needs: [macos, windows, linux, extension]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: 生成 Release 说明（取 CHANGELOG 对应小节）
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          cat > RELEASE_NOTES.md <<EOF
+          ### 下载
+
+          | 平台 | 文件 |
+          | --- | --- |
+          | macOS（Intel + Apple Silicon 通用） | \`LocalPass-${VERSION}-universal.dmg\` |
+          | Windows 10/11 x64 | \`LocalPass-${VERSION}-windows-amd64-setup.exe\` |
+          | Linux x86_64（Debian / Ubuntu） | \`localpass_${VERSION}_amd64.deb\` |
+          | 浏览器扩展（Chrome / Edge） | \`LocalPass-Extension-${VERSION}.zip\` |
+
+          校验和见 \`SHA256SUMS\`。
+
+          EOF
+          python3 - "${VERSION}" >> RELEASE_NOTES.md <<'PY'
+          import pathlib, sys
+
+          version = sys.argv[1]
+          text = pathlib.Path("docs/CHANGELOG.md").read_text(encoding="utf-8")
+          title, body, grab = "", [], False
+          for line in text.splitlines():
+              if line.startswith("## "):
+                  if grab:
+                      break
+                  grab = line.startswith(f"## v{version}")
+                  if grab:
+                      title = line[3:].strip()
+                      # 去掉开头的版本号，标题已经在 Release 名字里了
+                      title = title[len(f"v{version}"):].lstrip(" —-")
+                  continue
+              if grab:
+                  body.append(line)
+          section = "\n".join(body).strip()
+          if section:
+              if title:
+                  print(f"### {title}\n")
+              print(section)
+          else:
+              print(f"LocalPass v{version}")
+          PY
+          {
+            echo ""
+            echo "---"
+            echo "**完整变更记录**：[docs/CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/CHANGELOG.md)"
+          } >> RELEASE_NOTES.md
+          echo "===== RELEASE_NOTES.md ====="
+          cat RELEASE_NOTES.md
+
+      - name: 生成 SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd release
+          ls -lh
+          find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs -r sha256sum > "${GITHUB_WORKSPACE}/SHA256SUMS"
+          cat "${GITHUB_WORKSPACE}/SHA256SUMS"
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: LocalPass ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          files: |
+            release/*
+            SHA256SUMS
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+      - name: 汇总
+        run: |
+          {
+            echo "### LocalPass ${{ github.ref_name }} 发布产物"
+            echo ""
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
