@@ -20,7 +20,7 @@
 - **Windows 的 `makensis` 装完要在当步可用**：`GITHUB_PATH` 只对后续 step 生效，`choco install nsis` 之后还得改 `$env:Path`，否则同一步的 `makensis -VERSION` 直接「不是可识别的命令」。
 - `package-windows.ps1` 改用无 BOM 写 `wails.json`（Windows PowerShell 5.1 的 `Set-Content -Encoding utf8` 带 BOM，wails 用 Go 解析会失败）。
 
-macOS 那格目前跑不起来：本账号的 `macos-14` job 会被立即取消，注解是 `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。所以 macOS job 设了 `continue-on-error`，拿不到 dmg 时 Release 照发，dmg 用本地 `./scripts/package-macos.sh` 出包后手动上传；账号开通 macOS runner 后删掉那一行即恢复强制。下载表也是按实际拿到的资产生成，不会写出不存在的文件名。
+macOS 那格默认不跑：本账号的 `macos-14` job 会被立即取消，注解是 `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。所以该 job 用 `if: vars.ENABLE_MACOS_RUNNER == 'true'` 默认跳过，`publish` 也不把它放进 `needs`（needs 里有跳过/取消的 job 会把发版一起带下去）。拿不到 dmg 时 Release 照发，说明里的下载表按实际资产生成；dmg 用本地 `./scripts/package-macos.sh` 出包后手动上传。账号开通 macOS runner 后加仓库变量 `ENABLE_MACOS_RUNNER=true` 即可恢复自动出包。
 
 全仓过了一遍 `gofmt`，并在 CI 里设为阻塞检查。
 

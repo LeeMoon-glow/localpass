@@ -115,9 +115,10 @@ tag 推上去后 CI 会：
 4. `publish`：汇总全部产物 → 生成 `SHA256SUMS` → 从 `docs/CHANGELOG.md` 取对应小节当 Release 说明 → 建 Release 并挂上所有资产。
    打的是「一次性产物」，Release 创建后重跑 job 会覆盖同名资产。
 
-> **macOS 那格当前是「尽力而为」**：本账号的 `macos-14` job 会被立即取消，注解为
+> **macOS 那格默认不跑**：本账号的 `macos-14` job 会被立即取消，注解为
 > `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。
-> 所以该 job 带 `continue-on-error: true`，Release 照发，说明里的下载表按实际拿到的资产生成。
+> 所以该 job 挂了 `if: vars.ENABLE_MACOS_RUNNER == 'true'`，默认跳过；`publish` 不把它放进 `needs`
+> （needs 里有跳过/取消的 job 会把 publish 一起带下去），说明里的下载表按实际拿到的资产生成。
 > dmg 用本地 `./scripts/package-macos.sh` 出包后手动挂上去：
 >
 > ```bash
@@ -125,7 +126,8 @@ tag 推上去后 CI 会：
 > # 没有 gh 就在 Release 页面点 Attach binaries
 > ```
 >
-> 账号开通 macOS runner 之后，把 `release.yml` 里 macos job 的 `continue-on-error` 删掉即恢复强制。
+> 账号开通 macOS runner 后，加一个仓库变量（Settings → Secrets and variables → Actions → Variables）：
+> `ENABLE_MACOS_RUNNER=true`，这格就会跑，dmg 也会自动进 Release。
 
 只想验证三平台链路、不想发版时：用 `workflow_dispatch` 手动跑 release（`publish` 会因 ref 不是 tag 自动跳过）。
 

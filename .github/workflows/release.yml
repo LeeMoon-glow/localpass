@@ -53,12 +53,13 @@ jobs:
     name: macOS dmg（universal）
     needs: [guard, test]
     runs-on: macos-14
-    # 本仓库当前账号跑 macOS runner 会被直接取消，annotation 是
-    # `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。
-    # 所以这里不阻断发版：拿不到 dmg 时 Release 照发，dmg 用本地
-    # `./scripts/package-macos.sh` 出包后手动上传（见 docs/PACKAGING.md）。
-    # 账号开通 macOS runner 后把这行删掉即可恢复强制。
-    continue-on-error: true
+    # 默认跳过：本仓库账号跑 macOS runner 会被直接取消，注解是
+    # `The configuration 'macos-14-arm64-us-default' is not supported`（没有 macOS runner 资格）。
+    # 用「跳过」而不是 continue-on-error，是因为被取消的 job 会把整条 run 记成 cancelled，
+    # 也会连带卡住 needs 里的 publish。
+    # 账号开通后：仓库 Settings → Secrets and variables → Actions → Variables 里
+    # 加 ENABLE_MACOS_RUNNER=true，这格就会跑；dmg 也会自动挂进 Release。
+    if: vars.ENABLE_MACOS_RUNNER == 'true'
     timeout-minutes: 45
     env:
       # 可选：签名 + 公证。三个 APPLE_* 与证书都留空时脚本自动出 adhoc 包。
@@ -242,15 +243,26 @@ jobs:
 
   publish:
     name: 发布 GitHub Release
-    needs: [macos, windows, linux, extension]
+    # 不把 macos 放进 needs：它默认是跳过的（见上面 job 的 if），
+    # 而 needs 里一旦有跳过/取消的 job，publish 也会被连带跳过。
+    needs: [windows, linux, extension]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - name: 下载三平台与扩展产物
+        uses: actions/download-artifact@v4
         with:
+          path: release
+          merge-multiple: true
+
+      - name: 下载 macOS 资产（可能不存在）
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
           path: release
           merge-multiple: true
 
