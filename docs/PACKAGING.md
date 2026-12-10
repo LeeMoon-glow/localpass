@@ -19,11 +19,16 @@
 ```
 
 脚本做的事：临时把版本写进 `wails.json` 的 `info.productVersion`（退出时还原）→ `wails build -platform darwin/<arch> -clean`
-→ 修 `Info.plist`（版本、`CFBundleName` / `CFBundleDisplayName` 改成 `LocalPass`）→ 可选签名
-→ `hdiutil` 出 DMG（内含 `Applications` 软链，拖拽即装）→ 可选 `notarytool` 公证 + `stapler` 附票据。
+→ 修 `Info.plist`（版本、`CFBundleName` / `CFBundleDisplayName` 改成 `LocalPass`）→ **重签**
+→ 校验签名 → `hdiutil` 出 DMG（内含 `Applications` 软链 + `首次打开说明.txt`）→ 可选 `notarytool` 公证 + `stapler` 附票据。
 
-未签名（adhoc）包的后果：只在本机可信；拷到别的机器会被 Gatekeeper 拦成「已损坏」或不给打开。
-正式分发必须有 Developer ID 证书并公证。
+> **改完 `Info.plist` 必须重签**。`wails build` 结束时会用 adhoc 自签一次，之后脚本又改了 plist，
+> 签名就和 plist 对不上了；arm64 上内核会拒绝执行，用户看到的是「已损坏，无法打开」，
+> 而且 `xattr -dr com.apple.quarantine` 也救不回来（签名字节本身不成立）。
+> 无证书时脚本会用 `codesign --force --sign -` 重签，签完再 `--verify --strict`，不过就中断打包。
+
+未签名（adhoc）包的后果：Gatekeeper 仍会拦（未公证），但包本身是有效签名——
+去掉隔离属性后可以正常运行。正式分发给不特定用户，需要 Developer ID 证书并公证，才能免掉这一步。
 
 公证需要的环境变量：
 

@@ -86,11 +86,20 @@ PLIST="${APP}/Contents/Info.plist"
 echo "==> Info.plist: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${PLIST}") / $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${PLIST}") / $(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${PLIST}")"
 
 if [[ -n "${SIGN_IDENTITY}" ]]; then
-  echo "==> 代码签名（hardened runtime + timestamp）"
+  echo "==> 代码签名（Developer ID + hardened runtime + timestamp）"
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP}"
-  codesign --verify --strict --verbose=2 "${APP}"
 else
-  echo "==> 未指定 --sign，保留 adhoc 签名（只能本机运行，拷到别的机器会被 Gatekeeper 拦）"
+  # 上面改过 Info.plist，wails 自带的 adhoc 签名已经和 plist 不一致了。
+  # 必须重签：否则 arm64 上内核会拒绝执行，用户看到的是「已损坏」而不是「未验证的开发者」，
+  # 而且 xattr 去掉隔离属性也救不回来（签名字节本身不成立）。
+  echo "==> 未指定 --sign：用 adhoc 重签（改过 Info.plist 后必须重签）"
+  codesign --force --sign - "${APP}"
+fi
+echo "==> 校验签名"
+codesign --verify --strict --verbose=2 "${APP}" 2>&1 | tail -2
+if ! codesign --verify --strict "${APP}" 2>/dev/null; then
+  echo "签名校验失败：包在别的机器上会被判为「已损坏」" >&2
+  exit 1
 fi
 
 mkdir -p dist
@@ -101,6 +110,25 @@ if [[ "${MAKE_DMG}" == "1" ]]; then
   # DMG 里用产品名，别让用户看到小写的 localpass.app
   cp -R "${APP}" "${STAGE}/${PRODUCT}.app"
   ln -s /Applications "${STAGE}/Applications"
+  # 包里带一份首次打开说明：未公证的包下载后一定被 Gatekeeper 拦，
+  # 不写清楚用户会以为是文件坏了（「已损坏，无法打开」）。
+  cat > "${STAGE}/首次打开说明.txt" <<'TXT'
+LocalPass 是本地自签（未做 Apple 公证）的包。从网络下载后首次打开，macOS 会拦下并提示
+「已损坏，无法打开」或「无法验证开发者」——这是 Gatekeeper 对未公证应用的统一处理，
+不是文件损坏。
+
+安装：把 LocalPass.app 拖到 Applications 文件夹。
+
+首次打开（二选一）：
+
+1. 终端执行（最稳）
+   xattr -dr com.apple.quarantine /Applications/LocalPass.app
+   open /Applications/LocalPass.app
+
+2. 访达 -> 应用程序 -> 右键 LocalPass -> 打开 -> 弹窗里再点一次「打开」
+
+之后即可正常双击启动。数据都在 ~/.localpass，覆盖安装不会清空密码库。
+TXT
   echo "==> 打包 DMG"
   rm -f "${DMG}"
   hdiutil create -quiet -volname "${PRODUCT} ${VERSION}" -srcfolder "${STAGE}" \
