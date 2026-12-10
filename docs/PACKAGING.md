@@ -65,15 +65,15 @@ WebKitGTK 版本敏感（Ubuntu 22.04 = 4.0，24.04 = 4.1），所以默认走�
 
 产出 `.deb` 的运行时依赖是 `libgtk-3-0` + `libwebkit2gtk-4.0-37`；编译时用 `-tags webkit2_40`。
 
-编译期需要三样东西，少一个就红（第一版 CI 就栽在这）：
+编译期还需要三样东西：
 
 | 依赖 | 为什么 |
 |---|---|
-| `build-essential`（gcc） | `wails build` 强制 `CGO_ENABLED=1`，哪怕没有 cgo 包也会编 `runtime/cgo` |
+| `build-essential`（gcc） | `wails build` 强制 `CGO_ENABLED=1`，即使项目里没有 cgo 包也会编 `runtime/cgo` |
 | `libgtk-3-dev` / `libwebkit2gtk-4.0-dev` | `wails/v2/pkg/assetserver/webview` 在 Linux 上就是 cgo，`wails build` 带 `desktop,production` 标签时直接 `pkg-config --cflags gtk+-3.0 webkit2gtk-4.0` |
 | `pkg-config` | 上面那步的查找工具 |
 
-（单跑 `go build -tags webkit2_40` 不需要这些，因为文件集不同，容易误判——CI 里必须用 `wails build` 验证。）
+注意：单跑 `go build -tags webkit2_40` 走不到这套 cgo（文件集不同），验证 Linux 打包请用 `wails build`。
 
 ## 发布（CI 全自动）
 
@@ -87,16 +87,15 @@ WebKitGTK 版本敏感（Ubuntu 22.04 = 4.0，24.04 = 4.1），所以默认走�
 ### 发一版
 
 ```bash
-# 1. 改版本号（两处必须一致，check-version.sh 会拦）
-#    main.go: const appVersion = "2.1.16"
-#    browser-extension/manifest.json: "version": "2.1.16"
-#    README.md 里「当前版本：**2.1.16**」（只告警不阻断）
-#    docs/CHANGELOG.md 加一节 ## v2.1.16 — ...
+# 1. 改版本号（三处必须一致，check-version.sh 会拦）
+#    main.go: const appVersion = "X.Y.Z"
+#    browser-extension/manifest.json: "version": "X.Y.Z"
+#    README.md 里「当前版本：**X.Y.Z**」（只告警不阻断）
 
-./scripts/check-version.sh v2.1.16   # 本地先对一遍
+./scripts/check-version.sh vX.Y.Z   # 本地先对一遍，参数传 tag 名
 
-git commit -am "release: v2.1.16" && git push
-git tag v2.1.16 && git push origin v2.1.16
+git commit -am "release: vX.Y.Z" && git push
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 tag 推上去后 CI 会：
@@ -112,22 +111,19 @@ tag 推上去后 CI 会：
    | `linux` | `ubuntu-22.04` | `localpass_<ver>_amd64.deb` |
    | `extension` | `ubuntu-22.04` | `LocalPass-Extension-<ver>.zip` |
 
-4. `publish`：汇总全部产物 → 生成 `SHA256SUMS` → 从 `docs/CHANGELOG.md` 取对应小节当 Release 说明 → 建 Release 并挂上所有资产。
-   打的是「一次性产物」，Release 创建后重跑 job 会覆盖同名资产。
+4. `publish`：汇总全部产物 → 生成 `SHA256SUMS` → 按实际拿到的资产拼下载表 → 建 Release 并挂上所有资产。
+   产物是一次性的，重跑同名 tag 会覆盖同名资产。
 
-> **macOS 那格默认不跑**：本账号的 `macos-14` job 会被立即取消，注解为
-> `The configuration 'macos-14-arm64-us-default' is not supported`（账号没有 macOS runner 资格）。
-> 所以该 job 挂了 `if: vars.ENABLE_MACOS_RUNNER == 'true'`，默认跳过；`publish` 不把它放进 `needs`
-> （needs 里有跳过/取消的 job 会把 publish 一起带下去），说明里的下载表按实际拿到的资产生成。
-> dmg 用本地 `./scripts/package-macos.sh` 出包后手动挂上去：
+> **macOS 出包开关**：`macos` job 受仓库变量 `ENABLE_MACOS_RUNNER` 控制，未开启时该 job 跳过，
+> Release 照发，下载表里不会出现不存在的文件。这期间 dmg 用本地脚本出包后手动挂上去：
 >
 > ```bash
-> gh release upload v2.1.16 dist/LocalPass-2.1.16-universal.dmg --clobber
+> gh release upload <tag> dist/LocalPass-<ver>-universal.dmg --clobber
 > # 没有 gh 就在 Release 页面点 Attach binaries
 > ```
 >
-> 账号开通 macOS runner 后，加一个仓库变量（Settings → Secrets and variables → Actions → Variables）：
-> `ENABLE_MACOS_RUNNER=true`，这格就会跑，dmg 也会自动进 Release。
+> 开启方式：Settings → Secrets and variables → Actions → Variables 新增 `ENABLE_MACOS_RUNNER=true`，
+> 这个 job 就会跑，dmg 也会自动进 Release。
 
 只想验证三平台链路、不想发版时：用 `workflow_dispatch` 手动跑 release（`publish` 会因 ref 不是 tag 自动跳过）。
 

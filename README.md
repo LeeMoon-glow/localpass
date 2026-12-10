@@ -13,7 +13,7 @@
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-当前版本：**2.1.16**（变更记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)）
+当前版本：**2.1.16**
 
 ---
 
@@ -182,7 +182,7 @@ LocalPass --help                    # 全部参数
 ├── frontend/               # React 19 + TS + Vite（components/ 为各页面与弹窗）
 ├── build/                  # Wails 构建资源与图标（appicon.png、icon.ico）
 ├── scripts/                # 三平台打包、扩展打包、版本校验
-├── docs/                   # PROJECT / PACKAGING / CHANGELOG
+├── docs/                   # PROJECT / PACKAGING
 └── .github/workflows/      # ci.yml（PR 校验）+ release.yml（打 tag 出包并发版）
 ```
 
@@ -233,7 +233,6 @@ cd frontend && npm run build # tsc 类型检查 + vite 构建
 
 - [docs/PROJECT.md](docs/PROJECT.md) — 架构图、API 参考、完整使用指南
 - [docs/PACKAGING.md](docs/PACKAGING.md) — 三平台打包、签名与公证
-- [docs/CHANGELOG.md](docs/CHANGELOG.md) — 逐版本变更与踩坑记录
 
 ## 📄 License
 
