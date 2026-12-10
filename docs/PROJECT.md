@@ -270,7 +270,7 @@ localPass/
 ├── sync/                   # 独立同步提供方（另一套接口，未接入主流程）
 │   ├── provider.go
 │   ├── webdav.go           # gowebdav 实现
-│   └── onedrive.go         # 占位（未实现）
+│   └── onedrive.go         # 预留接口，暂未启用
 ├── browser-extension/      # Manifest V3 浏览器扩展
 │   ├── manifest.json
 │   ├── content_script.js   # 表单填充 UI + WebAuthn 拦截 + 自动保存
@@ -282,8 +282,8 @@ localPass/
 │       ├── App.tsx         # 布局：解锁页 + 侧边栏导航
 │       └── components/     # Passwords/Favorites/Import/Sync/Extension/AuditLog/Settings/TOTPDisplay
 ├── build/                  # Wails 构建资源（图标、windows info）
-├── build-ext.sh            # 扩展打包脚本 → LocalPass-Extension.zip
-└── scratch/                # 测试脚本
+├── scripts/                # 三平台打包、扩展打包、版本校验
+└── build-ext.sh            # 扩展打包脚本 → LocalPass-Extension.zip
 ```
 
 ### 3.2 数据模型
@@ -700,7 +700,7 @@ wails build
 1. **密钥与恢复码**：主密码只用于包裹数据密钥（DEK），改主密码不再重写正文；恢复码是独立随机凭据，等价于「另一把钥匙」，丢失后无法找回（可重新生成，旧码立即失效）。v1 存量库首次解锁会自动备份并升级到 hv=2，**升级后旧版本客户端无法读取**（会提示文件头版本不受支持）。
    - **KDF 参数升级同样单向**：v2.0.5 起新槽用 `argon2id-3-128M-4`，旧库（`argon2id-1-64M-4`）在下次**手输主密码**解锁时自动升级（升级前留 `vault.dat.bak.kdf-<ts>` 备份）。升级后 ≤2.0.4 的客户端解不开该库（它们只会按固定旧参数派生），多设备请一并升级。Touch ID / 钥匙串解锁拿不到主密码，不会触发升级。
    - 槽里的 KDF 参数是可被篡改的输入：读取时会做合理性检查（t 1–16、内存 8 MiB–1 GiB、p 1–64，超出则按旧参数回退），同步合并时也不会采纳本机无法安全派生的槽。
-2. **本地服务无鉴权**：`core/server.go` 中 CORS 为 `*` 且接口无令牌，任何网页都能访问解锁状态下的本地接口。已收紧两处：`/api/passwords` 必须带 `domain`（不能再整库拉取），且域名匹配改为「同站或父子域」，相似域名（`evil-example.com`）拿不到 `example.com` 的条目。仍建议后续给扩展发一个本地令牌（写入 `config.json`，扩展首次连接时配对）。服务模式会把「解锁状态 + 本地接口」保持得更久，风险窗口相应变长；不需要长期驻留时请 `--stop` 或关闭「关窗后驻留」。
+2. **本地服务只对扩展开放**：接口不再回 `Access-Control-Allow-Origin: *`，只对扩展来源（`chrome-extension://` / `moz-extension://`）回显，普通网页的跨域请求直接 403；除 `/api/status` 外所有接口都要带配对令牌（`config.json` 里的值，界面只显示掩码，可复制到剪贴板或更换），令牌比较走常量时间。`/api/passwords` 仍必须带 `domain`（不能整库拉取），域名匹配为「同站或父子域」，相似域名（`evil-example.com`）拿不到 `example.com` 的条目。服务模式会把「解锁状态 + 本地接口」保持得更久，风险窗口相应变长；不需要长期驻留时请 `--stop` 或关闭「关窗后驻留」。
 3. **keyring 存密钥 Hex**：主密钥以 Hex 明文存于 OS keyring，安全性依赖系统钥匙串。
 4. **配置明文**：`config.json` 含 WebDAV 密码，为明文存储。
 
@@ -708,21 +708,15 @@ wails build
 
 | 项 | 状态 |
 |---|---|
-| OneDrive 同步 | 仅占位，未实现（`sync/onedrive.go` 全 TODO） |
-| Windows Hello 生物识别 | 依赖 `touchid_fallback.go`，未见完整实现 |
+| OneDrive 同步 | 暂未支持，设置页只提供 WebDAV |
+| Windows Hello 生物识别 | 暂未接入，Windows 上仍用主密码解锁 |
 | Passkey | 软件模拟（无 TPM/SE），attestation 为 `none`，兼容性取决于站点策略 |
-| 自动填充 | 仅支持 `type=password` 条目；无 iframe 支持 |
-| 保存捕获 | 只处理**顶层文档**里的登录框：跨域 iframe（如部分网站把登录框嵌在 `passport.*` 域）内的表单捕获不到；同源 `sessionStorage` 暂存也是按 origin 生效 |
+| 自动填充 | 只处理 `type=password` 的字段；页面嵌在 iframe 里时由子框架上报，弹窗统一在顶层显示 |
+| 保存捕获 | 登录框在跨域 iframe 里时由子框架捕获后转交顶层；`sessionStorage` 暂存按 origin 生效 |
 | 多端同步（跨库） | 新设备若已自建密码库，与云端是两份不同的库（DEK 不同）。在「云端同步 → 接入云端库」里输入云端库的主密码或恢复码即可合并接入，接入后两台设备同一份库；**无法在不知道云端凭据的情况下静默合并**（这是有意的） |
 | WebDAV 凭据 | 坚果云必须用「应用密码」（账户 → 安全选项 → 添加应用），登录密码会持续 401 |
 | 坚果云根目录 | `/dav/` 根目录**可读不可写**（PROPFIND 207 / PUT 404），程序会自动改写到 `/dav/LocalPass/` 并创建该目录；填了子目录则按用户填的来 |
 | 坚果云 409 | 父目录不存在时文件请求返回 **409**（不是 404），程序把 404/409 都视为「尚不存在」，首次同步会自动建目录 |
 | 服务模式自动解锁 | 依赖系统钥匙串中已有密钥；无钥匙串时需 `--ask-password` 或 `--password-stdin` |
 | 服务模式空闲锁定 | 开启后扩展会拿到 401，需重启服务重新解锁（`--status` 显示「已锁定」） |
-| 托盘图标 | 未实现：驻留用「最小化到 Dock/任务栏」代替，macOS 需点击 Dock 图标恢复 |
-
-### 代码仓库状态
-
-- 仅 1 个初始 commit；
-- 仓库含编译产物 `localpass`（15MB）、`debug_scan.patch`、`scratch/` 测试残留，建议清理并加入 `.gitignore`；
-- README 仍为 Wails 模板原文，已由本文档替代。
+| 托盘图标 | 暂无：驻留用「最小化到 Dock/任务栏」代替，macOS 需点击 Dock 图标恢复 |

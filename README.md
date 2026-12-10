@@ -17,6 +17,34 @@
 
 ---
 
+## 📸 界面预览
+
+**解锁页** — 主密码 / Touch ID / 恢复码三选一，数据只在本地解密
+
+![解锁页](docs/screenshots/unlock.png)
+
+**主界面** — 左侧分类导航，中间条目列表，右侧详情：登录信息、TOTP（带倒计时）、安全评估、历史版本、备注与同站点重复条目提示
+
+![主界面](docs/screenshots/main.png)
+
+**编辑界面** — 侧滑抽屉，按类型切换（登录 / 通行密钥 / 安全笔记 / 银行卡），密码强度条与 TOTP 二维码实时预览
+
+![编辑界面](docs/screenshots/edit.png)
+
+**安全体检** — 弱密码、重复使用、未开 2FA 的数量与评分，点击可定位到具体条目
+
+![安全体检](docs/screenshots/health.png)
+
+**浏览器插件** — 配对令牌只展示掩码，扩展通过本机回环端口取密码；页面给出提取、加载、诊断三步
+
+![浏览器插件](docs/screenshots/extension.png)
+
+**设置** — 密码库位置与大小、后台服务监听状态与请求数、关窗驻留、开机自启、主密码与恢复码
+
+![设置](docs/screenshots/settings.png)
+
+---
+
 ## ✨ 功能
 
 **安全与加密**
@@ -182,7 +210,7 @@ LocalPass --help                    # 全部参数
 ├── frontend/               # React 19 + TS + Vite（components/ 为各页面与弹窗）
 ├── build/                  # Wails 构建资源与图标（appicon.png、icon.ico）
 ├── scripts/                # 三平台打包、扩展打包、版本校验
-├── docs/                   # PROJECT / PACKAGING
+├── docs/                   # PROJECT / PACKAGING / screenshots（界面图）
 └── .github/workflows/      # ci.yml（PR 校验）+ release.yml（打 tag 出包并发版）
 ```
 
