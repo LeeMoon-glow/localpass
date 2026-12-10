@@ -337,6 +337,8 @@ func (a *App) startup(ctx context.Context) {
 	if runtime.GOOS == "darwin" {
 		a.startUIWatchdog()
 	}
+	// 系统托盘：与「关窗驻留」配套，最小化到 Dock/任务栏之外多一个常驻入口。
+	startTray(a)
 }
 
 // IsVaultInitialized checks if a vault file already exists.

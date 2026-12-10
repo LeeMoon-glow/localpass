@@ -21,7 +21,7 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-const appVersion = "2.1.16"
+const appVersion = "2.1.17"
 
 // cliArgs 是自实现的命令行解析结果。
 //
@@ -237,7 +237,7 @@ func runGUI(args cliArgs) {
 	}
 
 	if args.Background {
-		// 最小化启动：窗口在 Dock/任务栏里，点击即可展开，不需要托盘图标
+		// 最小化启动：窗口在 Dock/任务栏里，点击即可展开；托盘图标一样可用
 		appOptions.WindowStartState = options.Minimised
 	}
 

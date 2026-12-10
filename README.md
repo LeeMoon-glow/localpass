@@ -13,7 +13,7 @@
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-当前版本：**2.1.16**
+当前版本：**2.1.17**
 
 ---
 
@@ -80,6 +80,7 @@
 
 - 界面模式 / **后台服务模式**（无窗口，不加载 WebView，常驻约 40 MB）
 - 关窗驻留（macOS Dock / Windows 任务栏），菜单与设置页均可真正退出
+- 系统托盘常驻：菜单栏/通知区入口，提供「显示主窗口 / 锁定密码库 / 退出」，图标复用应用图标
 - 开机自启（macOS LaunchAgent / Windows 启动项）、周期同步
 
 ---
@@ -196,6 +197,7 @@ LocalPass --help                    # 全部参数
 ├── service.go              # 服务模式：本地 HTTP API 装配
 ├── uiwatchdog.go           # WebKit 卡死检测（连续超时写 ui-hang.log 并重启界面）
 ├── autostart.go            # 开机自启（LaunchAgent / 启动项）
+├── tray.go                 # 系统托盘（状态栏图标 + 菜单）
 ├── core/                   # 核心：加密、存储、合并、审计、TOTP、Passkey、本地服务
 │   ├── crypto.go           #   Argon2id + AES-256-GCM
 │   ├── envelope.go         #   信封加密（hv=2）
@@ -249,7 +251,7 @@ cd frontend && npm run build # tsc 类型检查 + vite 构建
 
 - OneDrive 同步仍是占位实现，请使用 WebDAV
 - Passkey 为软件模拟（attestation `none`），不是硬件密钥
-- 无托盘图标：驻留靠最小化到 Dock / 任务栏
+- 托盘图标只有图标 + 三级菜单（显示主窗口 / 锁定 / 退出），没有实时状态文案；关闭「关窗驻留」后关窗即退出
 - 服务模式的自动解锁依赖钥匙串里已有密钥（先用界面解锁一次并勾选「记住」）
 - 加密格式 `hv=2`：升级后**旧版本客户端无法读取**，多设备请一并升级
 - 内网后台（如路由器）把登录按钮做成非标准控件的情况已覆盖 `div` / `img` 形态；仍存不进时用弹窗里的「诊断当前页面」定位

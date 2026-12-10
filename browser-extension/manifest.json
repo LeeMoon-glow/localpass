@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LocalPass AutoFill",
-  "version": "2.1.16",
+  "version": "2.1.17",
   "description": "Securely auto-fill and save passwords from your LocalPass desktop app.",
   "permissions": [
     "activeTab",

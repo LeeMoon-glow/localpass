@@ -3,6 +3,7 @@ module localpass
 go 1.25.0
 
 require (
+	fyne.io/systray v1.12.2
 	github.com/bodgit/sevenzip v1.6.1
 	github.com/fxamacker/cbor/v2 v2.9.2
 	github.com/google/uuid v1.6.0
