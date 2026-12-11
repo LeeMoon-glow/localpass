@@ -435,3 +435,74 @@ func TestPasskeyDialogUsesSceneLabels(t *testing.T) {
 		t.Fatal("Passkey 选择器又用 rAF 做进场动画")
 	}
 }
+
+// 内容脚本与页面注入脚本会跑在 http://192.168.x.x 这类不安全上下文里，
+// 那里没有 crypto.randomUUID / crypto.subtle。之前 saveCredential 直接调用 randomUUID，
+// 内网页面上点「保存」就抛 TypeError，请求发不到桌面端，日志和密码库里都不会留下任何记录。
+// 这两个文件里每一次 randomUUID 调用都必须带存在性判断（见 newItemId / lpReqId）。
+func TestExtensionPageScriptsAvoidSecureContextOnlyAPIs(t *testing.T) {
+	for _, name := range []string{"content_script.js", "webauthn_inject.js"} {
+		raw, err := extensionFS.ReadFile("browser-extension/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(raw)
+		if strings.Contains(body, "crypto.subtle") {
+			t.Fatalf("%s 使用了 crypto.subtle：它在普通 HTTP 页面上不可用，应放到 background.js", name)
+		}
+		calls := strings.Count(body, "crypto.randomUUID()")
+		guards := strings.Count(body, `typeof crypto.randomUUID === "function"`)
+		if calls != guards {
+			t.Fatalf("%s 有 %d 处 crypto.randomUUID() 调用、%d 处存在性判断：不安全上下文里会抛 TypeError", name, calls, guards)
+		}
+		if calls == 0 {
+			t.Fatalf("%s 未生成请求/条目 ID", name)
+		}
+	}
+}
+
+// 聚焦账号框也必须弹出填充菜单。
+// 以前只有「账号框所在的 <form> 里有 input[type="password"]」才提示：没有 <form> 的登录框、
+// 手机号输入框（type="tel"）、密码框 type 由脚本设置的页面，点账号框都没反应，账号填不进去。
+// 这些页面结构没法在 Go 里构造，这里守住的是识别规则本身：不依赖 <form>、不依赖属性选择器、覆盖 tel。
+func TestExtensionOffersFillOnUsernameField(t *testing.T) {
+	cs, err := extensionFS.ReadFile("browser-extension/content_script.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(cs)
+
+	for _, want := range []string{"function scopeWithPassword", "function isTextField", "function passwordFields", "function usernameFieldBefore"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("内容脚本缺少登录字段识别函数 %s", want)
+		}
+	}
+	// 账号框类型必须包含 tel
+	if !strings.Contains(body, `t === 'tel'`) {
+		t.Fatal("账号框识别未覆盖 type=tel（手机号登录）")
+	}
+	// 属性选择器找不到脚本设置 type 的密码框，内容脚本里不应再出现
+	if strings.Contains(body, `input[type="password"]`) && strings.Count(body, `input[type="password"]`) > 1 {
+		t.Fatal("内容脚本仍在用 input[type=\"password\"] 属性选择器查找密码框")
+	}
+	// 触发入口必须经过 scopeWithPassword，而不是直接要求 <form>
+	i := strings.Index(body, "function handleFocus")
+	if i < 0 {
+		t.Fatal("找不到 handleFocus")
+	}
+	end := strings.Index(body[i:], "\nfunction ")
+	if end < 0 {
+		t.Fatal("handleFocus 之后没有其它函数，无法界定范围")
+	}
+	handler := body[i : i+end]
+	if !strings.Contains(handler, "scopeWithPassword") {
+		t.Fatal("聚焦账号框时未按登录区域查找密码框")
+	}
+	if strings.Contains(handler, "closest('form')") {
+		t.Fatal("聚焦账号框仍强制要求外层 <form>")
+	}
+	// 填充时账号要写进触发的那个框
+	if !strings.Contains(body, "if (isTextField(trigger)) userInp = trigger;") {
+		t.Fatal("从账号框触发填充时没有填充当前账号框")
+	}
+}

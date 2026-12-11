@@ -25,10 +25,19 @@
     return outputArray.buffer;
   }
 
+  // 请求关联 ID。本脚本运行在页面主世界：http://192.168.x.x 这类不安全上下文里
+  // crypto.randomUUID 不存在，直接调用会让站点自己的通行密钥流程一起报错。
+  function lpReqId() {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+
   navigator.credentials.create = async function(options) {
     if (options.publicKey) {
       return new Promise((resolve, reject) => {
-        const reqId = crypto.randomUUID();
+        const reqId = lpReqId();
         
         const handler = (event) => {
           if (event.data.type === "LP_WEBAUTHN_CREATE_RES" && event.data.reqId === reqId) {
@@ -79,8 +88,8 @@
   navigator.credentials.get = async function(options) {
     if (options.publicKey) {
       return new Promise((resolve, reject) => {
-        const reqId = crypto.randomUUID();
-        
+        const reqId = lpReqId();
+
         const handler = (event) => {
           if (event.data.type === "LP_WEBAUTHN_GET_RES" && event.data.reqId === reqId) {
             window.removeEventListener("message", handler);

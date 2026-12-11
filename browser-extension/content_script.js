@@ -396,13 +396,82 @@ function initAutofill() {
   document.addEventListener('click', handleClickOutside);
 }
 
+/* ---------- 登录字段识别（填充与保存共用同一套判断） ---------- */
+
+function isPasswordField(el) {
+  return !!el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password';
+}
+
+// 账号框：文本 / 邮箱 / 手机号。type 读 IDL 属性，没写 type 的 input 已经是 "text"。
+function isTextField(el) {
+  if (!el || el.tagName !== 'INPUT') return false;
+  const t = (el.type || 'text').toLowerCase();
+  return t === 'text' || t === 'email' || t === 'tel';
+}
+
+// 一眼能认出是登录账号框：autocomplete 明确声明，或 name/id/placeholder 带账号字样。
+function looksLikeUsernameField(el) {
+  const ac = (el.autocomplete || '').toLowerCase();
+  if (ac === 'username' || ac === 'email' || ac.indexOf('tel') === 0) return true;
+  const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.className]
+    .join(' ').toLowerCase();
+  return /user|account|login|email|mail|phone|mobile|账号|账户|用户|邮箱|手机|登录/.test(hint);
+}
+
+// 容器里的全部密码框。
+//
+// 与账号框、保存侧统一按 IDL 属性逐个判断，不再混用属性选择器：
+// 账号框那一侧就是被 input[type="text"] 选择器坑过——没写 type 的 <input name="username">
+// 匹配不上，密码填了、账号却是空的。
+function passwordFields(scope) {
+  if (!scope || !scope.querySelectorAll) return [];
+  return Array.from(scope.querySelectorAll('input')).filter(isPasswordField);
+}
+
+// scopeWithPassword 找到能与 field 配对使用的那块登录区域。
+//
+// 以前只认「field 所在的 <form> 里有密码框」，没有 <form> 的登录框（前端框架拼接的
+// 登录页、路由器后台）、手机号输入框（type="tel"）点上去都不会提示，账号就填不进去。
+//
+// 顺序：<form> → 逐级向上的共同父容器（最多 8 层）→ 整页。整页一级有风险：
+// 页面上任何文本框都可能弹出密码菜单，所以只对 looksLikeUsernameField 认可的账号框开放。
+// 分步登录（先账号后密码）的页面上没有密码框，同样按整页处理，只填账号。
+function scopeWithPassword(field) {
+  if (!field || !field.closest) return null;
+  const form = field.closest('form');
+  if (form && passwordFields(form).length > 0) return form;
+  let node = field.parentElement;
+  for (let i = 0; i < 8 && node && node !== document.body; i++) {
+    if (passwordFields(node).length > 0) return node;
+    node = node.parentElement;
+  }
+  return looksLikeUsernameField(field) ? document : null;
+}
+
+// 从密码框往前找账号框：候选是同一容器里、排在密码框之前、可编辑的文本类输入框。
+// 优先取带账号字样的最后一个；一个都不像账号时返回 null，交给调用方沿用旧规则。
+function usernameFieldBefore(passwordEl, scope) {
+  const candidates = Array.from(scope.querySelectorAll('input')).filter((el) => {
+    if (!isTextField(el) || el.disabled || el.readOnly) return false;
+    return el.compareDocumentPosition(passwordEl) & Node.DOCUMENT_POSITION_FOLLOWING;
+  });
+  const named = candidates.filter(looksLikeUsernameField);
+  return named.length ? named[named.length - 1] : null;
+}
+
 function handleFocus(e) {
   const target = e.target;
-  if (target.tagName === 'INPUT' && (target.type === 'password' || target.type === 'text' || target.type === 'email')) {
-    if (target.type !== 'password') {
-      const form = target.closest('form');
-      if (!form || !form.querySelector('input[type="password"]')) return;
-    }
+
+  if (isPasswordField(target)) {
+    activeInput = target;
+    fetchAndShowMenu(target);
+    return;
+  }
+
+  // 账号框 / 邮箱框 / 手机号框：只要能找到和它配对的登录区域就提示，
+  // 选中的账号会填进当前这个框，而不是容器里的第一个文本框。
+  if (isTextField(target)) {
+    if (!scopeWithPassword(target)) return;
     activeInput = target;
     fetchAndShowMenu(target);
   }
@@ -502,17 +571,23 @@ function showMenu(inputEl, credentials) {
 }
 
 function fillCredentials(cred) {
-  if (!activeInput) return;
-  // 与保存侧共用同一套容器判定，兼容「没有 <form> 的登录框」
-  const scope = resolveScope(activeInput);
-  let userInp = null, passInp = null;
+  const trigger = activeInput;
+  if (!trigger || !document.contains(trigger)) return;
 
-  if (scope && scope.querySelector) {
-    userInp = scope.querySelector('input[type="text"], input[type="email"], input[type="tel"]');
-    passInp = scope.querySelector('input[type="password"]');
+  // 从账号框触发：填的就是用户点的这个框，登录区域按它来定。
+  // 从密码框触发：登录区域与保存侧共用 resolveScope。
+  let userInp = null, passInp = null;
+  if (isTextField(trigger)) userInp = trigger;
+  if (isPasswordField(trigger)) passInp = trigger;
+  const scope = isPasswordField(trigger) ? resolveScope(trigger) : (scopeWithPassword(trigger) || document);
+
+  if (!passInp) passInp = passwordFields(scope)[0] || null;
+  if (!userInp && passInp) {
+    // 优先取密码框前面最像账号的那个（表单里账号框之前常有别的输入框，
+    // 直接取「第一个文本框」会填错地方）；认不出再退回第一个文本框。
+    userInp = usernameFieldBefore(passInp, scope) ||
+      Array.from(scope.querySelectorAll('input')).filter(isTextField)[0] || null;
   }
-  if (!userInp && activeInput.type !== 'password') userInp = activeInput;
-  if (!passInp && activeInput.type === 'password') passInp = activeInput;
 
   if (userInp && cred.username) {
     userInp.value = cred.username;
@@ -524,6 +599,7 @@ function fillCredentials(cred) {
     markFilled(passInp);
     dispatchEvents(passInp);
   }
+  if (!userInp && !passInp) return;
   // 是扩展填的，本次登录不应再提示「保存密码」
   lastCapture = { hash: credHash({ username: cred.username, password: cred.password }), at: Date.now() };
   clearPending();
@@ -671,7 +747,7 @@ function resolveScope(startEl) {
     if (form) return form;
     let node = startEl;
     for (let i = 0; i < 8 && node && node !== document.body; i++) {
-      if (node.querySelector && node.querySelector('input[type="password"]')) return node;
+      if (node.querySelector && passwordFields(node).length > 0) return node;
       node = node.parentElement;
     }
   }
@@ -680,7 +756,7 @@ function resolveScope(startEl) {
 
 function collectCredential(sourceEl) {
   const scope = resolveScope(sourceEl);
-  const passwords = Array.from(scope.querySelectorAll('input[type="password"]'))
+  const passwords = passwordFields(scope)
     .filter(p => p.value && !isFilledByUs(p));
   if (passwords.length === 0) return null;
 
@@ -938,9 +1014,24 @@ function offerSave(cred) {
   }
 }
 
+// 生成条目 ID。
+//
+// crypto.randomUUID 只在安全上下文（HTTPS / localhost）里存在；内网设备后台这类
+// http://192.168.x.x 页面是不安全上下文，内容脚本里 crypto.randomUUID 是 undefined，
+// 直接调用抛 TypeError，保存请求根本发不到桌面端。getRandomValues 没有这个限制，
+// 缺 randomUUID 时用它按 RFC 4122 拼一个 v4。
+function newItemId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 function saveCredential(cred, hash) {
   const payload = {
-    id: crypto.randomUUID(),
+    id: newItemId(),
     title: cred.title || domain,
     url: cred.url || location.href,
     username: cred.username,
@@ -1011,7 +1102,7 @@ startExtension();
 // 之前只能靠猜「到底有没有注入、有没有抓到、是不是被别的副本抢了」，一句话就能问清。
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (!msg || msg.type !== "LP_DIAG") return;
-  const pw = document.querySelectorAll('input[type="password"]');
+  const pw = passwordFields(document);
   const first = pw[0];
   const scope = first ? resolveScope(first) : document;
   respond({
