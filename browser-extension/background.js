@@ -1,6 +1,11 @@
 // Background service worker to act as a proxy between Content Script and Local App
 // This avoids CORS issues if the content script were to fetch directly on some sites with strict CSP.
 
+// 与桌面端通信走应用层加密（见 chan.js / core/cryptchan.go）：
+// 回环 HTTP 对同机的抓包工具、代理、其它扩展都是明文的，只有把载荷加密，
+// 抓到的才只是密文。密钥由配对令牌派生，没有令牌就解不开。
+importScripts('chan.js');
+
 // --- Crypto Utilities for Offline Storage ---
 async function getOrCreateKey() {
   const result = await chrome.storage.local.get("offline_sync_key");
@@ -44,23 +49,68 @@ const LP_BASE = "http://127.0.0.1:4848";
 const LP_TIMEOUT = 4000;
 
 // 桌面端要求数据接口带令牌：只监听回环挡不住同机进程和网页，令牌才是准入门槛。
+// 令牌同时是加密通道的根密钥 —— 抓到流量也解不开。
 async function lpToken() {
   const { extension_token } = await chrome.storage.local.get("extension_token");
   return (extension_token || "").trim();
 }
 
+// 把明文响应包成「像 Response」的小对象：调用方用到的只有 ok / status / text() / json()。
+async function lpWrapResponse(res, token, reqNonce) {
+  const bodyText = (async () => {
+    const raw = new Uint8Array(await res.arrayBuffer());
+    if (!res.headers.get("X-LP-Enc")) {
+      // 明文响应只有两种：/api/status，或服务端在解密前就拒绝了（bad-enc: …）
+      return LPChan.decode(raw);
+    }
+    // 响应体是 base64url 文本，先解码成密文字节再解密
+    const sealed = LPChan.unb64url(LPChan.decode(raw));
+    const resNonce = LPChan.unb64url(res.headers.get("X-LP-Nonce") || "");
+    return LPChan.decode(await LPChan.openResponse(token, reqNonce, resNonce, sealed));
+  })();
+  return {
+    ok: res.ok,
+    status: res.status,
+    headers: res.headers,
+    text: () => bodyText,
+    json: async () => JSON.parse(await bodyText),
+  };
+}
+
 async function lpFetch(path, options = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), LP_TIMEOUT);
-  const token = await lpToken();
-  const headers = { ...(options.headers || {}) };
-  if (token) headers["X-LocalPass-Token"] = token;
-  // 自报版本：桌面端据此告诉用户「浏览器里跑的是不是最新那份插件」
   try {
-    headers["X-LocalPass-Ext-Version"] = chrome.runtime.getManifest().version;
-  } catch (e) { /* 老上下文忽略 */ }
-  const opts = { ...options, headers, signal: ctrl.signal };
-  return fetch(LP_BASE + path, opts).finally(() => clearTimeout(timer));
+    const token = await lpToken();
+    const method = (options.method || "GET").toUpperCase();
+    const headers = { ...(options.headers || {}) };
+    if (token) headers["X-LocalPass-Token"] = token;
+    // 自报版本：桌面端据此告诉用户「浏览器里跑的是不是最新那份插件」
+    try {
+      headers["X-LocalPass-Ext-Version"] = chrome.runtime.getManifest().version;
+    } catch (e) { /* 老上下文忽略 */ }
+
+    // fetch 禁止 GET/HEAD 带 body，这类请求也没有明文要保护；
+    // 响应照样加密，防重放仍靠 nonce + 时间戳。
+    const noBody = method === "GET" || method === "HEAD";
+    const plain = LPChan.encode(!noBody && typeof options.body === "string" ? options.body : "");
+
+    const nonce = LPChan.randomNonce();
+    const sealed = await LPChan.sealRequest(token, nonce, plain);
+
+    headers["X-LP-Enc"] = "v1";
+    headers["X-LP-Nonce"] = LPChan.b64url(nonce);
+    headers["X-LP-Ts"] = String(Math.floor(Date.now() / 1000));
+    if (!noBody) headers["Content-Type"] = "application/octet-stream";
+
+    const init = { method, headers, signal: ctrl.signal };
+    // 请求体同样用 base64url 文本传：服务端按 base64 解，也便于日志里认出「这是一段密文」
+    if (!noBody) init.body = LPChan.b64url(sealed);
+    const res = await fetch(LP_BASE + path, init);
+    return await lpWrapResponse(res, token, nonce);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 永久性失败：重试多少次都一样，不该进离线队列装作「稍后会同步」。
@@ -70,6 +120,10 @@ const LP_PERMANENT_STATUS = new Set([400, 401, 403, 409]);
 function describeFailure(status, detail) {
   const body = String(detail || "").toLowerCase();
   if (/locked|未解锁/.test(body)) return "桌面端已锁定，解锁后会自动写入";
+  if (/bad-enc/.test(body)) {
+    return "加密通道建立失败：" + body.replace(/^bad-enc:\s*/, "") + "（请更新浏览器扩展后重试）";
+  }
+  if (status === 426) return "浏览器扩展版本过旧，请在桌面端「浏览器插件」页重新提取并加载";
   if (status === 401) return "令牌不对或未配对：请到插件弹窗重新粘贴配对令牌";
   if (status === 403) return "来源被拒：请在扩展弹窗里操作，或重新加载扩展";
   if (status === 409) return "已存在同站点同账号的条目，需先在桌面端处理冲突";
@@ -324,6 +378,14 @@ function handleMessage(request, sender, sendResponse) {
       })
       .catch(err => sendResponse({ success: false, error: err.message }));
       
+    return true;
+  }
+
+  // 弹窗里校验令牌：同样走加密通道，避免把「带令牌的明文请求」留在页面上下文里
+  if (request.type === "VERIFY_TOKEN") {
+    lpFetch("/api/passwords?domain=example.com")
+      .then((res) => sendResponse({ success: res.ok, status: res.status }))
+      .catch((err) => sendResponse({ success: false, error: String(err && err.message || err) }));
     return true;
   }
 

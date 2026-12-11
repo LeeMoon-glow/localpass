@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { GenerateTOTP, ClearClipboard } from '../../wailsjs/go/main/App';
 import { Icon } from './icons';
 import { useToast } from './ui';
+import { t as tr } from '../i18n';
 
 /**
  * 双重验证码：6 位码 + 30 秒倒计时环 + 一键复制（60 秒后清空剪贴板）。
@@ -50,10 +51,10 @@ export default function TOTPDisplay({ secret }: { secret: string; itemId?: strin
     if (!code) return;
     try {
       await navigator.clipboard.writeText(code);
-      toast('已复制验证码 · 60 秒后自动清除', 'success');
+      toast(tr("已复制验证码 · 60 秒后自动清除"), 'success');
       window.setTimeout(() => { ClearClipboard(); }, 60000);
     } catch {
-      toast('复制失败，请检查剪贴板权限', 'error');
+      toast(tr("复制失败，请检查剪贴板权限"), 'error');
     }
   };
 
@@ -61,7 +62,7 @@ export default function TOTPDisplay({ secret }: { secret: string; itemId?: strin
     <div className={`totp ${remain <= 5 ? 'soon' : ''}`}>
       <div>
         <div className="totp-code">{pretty}</div>
-        <div className="totp-cap">{remain} 秒后刷新</div>
+        <div className="totp-cap">{tr('{n} 秒后刷新', { n: remain })}</div>
       </div>
       <div className="totp-right">
         <svg width="34" height="34" viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)' }} aria-hidden="true">
@@ -75,7 +76,7 @@ export default function TOTPDisplay({ secret }: { secret: string; itemId?: strin
             }}
           />
         </svg>
-        <button className="icon-btn" onClick={copy} title="复制验证码" aria-label="复制验证码">
+        <button className="icon-btn" onClick={copy} title={tr("复制验证码")} aria-label={tr("复制验证码")}>
           <Icon name="copy" size={15} />
         </button>
       </div>

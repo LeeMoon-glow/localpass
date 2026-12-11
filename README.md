@@ -1,8 +1,10 @@
 # 🔐 LocalPass
 
-本地优先的跨平台密码管理器，自带浏览器自动填充扩展。
+**English** · [简体中文](README.zh-CN.md)
 
-所有凭据以 **Argon2id（128 MiB）+ AES-256-GCM** 加密后只存在本机，云端仅同步密文，主密码永不上传。
+A local-first, cross-platform password manager with its own browser autofill extension.
+
+Every credential is encrypted with **Argon2id (128 MiB) + AES-256-GCM** and stays on your machine. The cloud only ever holds ciphertext, and your master password is never uploaded.
 
 ![Go](https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.13-f94877)
@@ -13,257 +15,262 @@
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-当前版本：**2.1.18**
+Version: **2.2.0**
 
 ---
 
-## 📸 界面预览
+## 📸 Screenshots
 
-**解锁页** — 主密码 / Touch ID / 恢复码三选一，数据只在本地解密
+**Unlock** — master password, Touch ID or recovery code; decryption only ever happens locally
 
-![解锁页](docs/screenshots/unlock.png)
+![Unlock screen](docs/screenshots/unlock.png)
 
-**主界面** — 左侧分类导航，中间条目列表，右侧详情：登录信息、TOTP（带倒计时）、安全评估、历史版本、备注与同站点重复条目提示
+**Main window** — category navigation on the left, item list in the middle, details on the right: login data, TOTP with countdown, security assessment, version history, notes and same-site duplicate warnings
 
-![主界面](docs/screenshots/main.png)
+![Main window](docs/screenshots/main.png)
 
-**编辑界面** — 侧滑抽屉，按类型切换（登录 / 通行密钥 / 安全笔记 / 银行卡），密码强度条与 TOTP 二维码实时预览
+**Editor** — a slide-over drawer that switches by type (login / passkey / secure note / card), with a live strength meter and TOTP QR preview
 
-![编辑界面](docs/screenshots/edit.png)
+![Editor](docs/screenshots/edit.png)
 
-**安全体检** — 弱密码、重复使用、未开 2FA 的数量与评分，点击可定位到具体条目
+**Security checkup** — counts and score for weak passwords, reuse and missing 2FA; click through to the item
 
-![安全体检](docs/screenshots/health.png)
+![Security checkup](docs/screenshots/health.png)
 
-**浏览器插件** — 配对令牌只展示掩码，扩展通过本机回环端口取密码；页面给出提取、加载、诊断三步
+**Browser extension** — the pairing token is shown masked only, and the extension reads passwords over a loopback port; extract, load and diagnose steps are right there
 
-![浏览器插件](docs/screenshots/extension.png)
+![Browser extension](docs/screenshots/extension.png)
 
-**设置** — 密码库位置与大小、后台服务监听状态与请求数、关窗驻留、开机自启、主密码与恢复码
+**Settings** — vault location and size, background service status and request count, stay-in-background, launch at login, master password and recovery code
 
-![设置](docs/screenshots/settings.png)
-
----
-
-## ✨ 功能
-
-**安全与加密**
-
-- 信封加密（格式 `hv=2`）：主密码只包裹随机 DEK，改主密码不必重写整库；支持恢复码
-- 双因素解锁：主密码 / Touch ID（macOS LocalAuthentication）
-- 自动锁定、剪贴板超时清空、密码库目录迁移、审计日志（最近 1000 条）
-- 密码库文件权限 `0600`，落盘目录 `0700`
-
-**密码管理**
-
-- 条目增删改查、收藏、标签、修改历史（可回滚旧版本）、安全笔记、信用卡
-- 回收站：软删除、恢复、彻底删除（带墓碑标记，避免被云端旧副本「复活」）
-- TOTP 2FA：6 位动态码，支持二维码图片扫码录入
-- Passkey：软件级 WebAuthn（ECDSA P-256，attestation `none`），支持网站注册与登录
-
-**浏览器扩展（Manifest V3）**
-
-- 自动填充（含 iframe 内表单）、保存前确认、同账号去重
-- 保存确认框：停靠右上角、**10 秒倒计时**后自动收起、多个按产生顺序向下排列；不压暗页面、不阻断页面操作
-- 没点确认也不会丢：工具栏角标显示绿色 `1`，弹窗内「保存到 LocalPass」可从登录暂存补存
-- 通行密钥拦截：创建 / 使用 / 转交系统三种确认框，按钮文案与场景一致
-- 离线加密队列（桌面端未运行或锁定时暂存，1 分钟一次自动补写）
-- 内置诊断：一条命令输出「内容脚本是否注入 / 各框架密码框数量 / 捕获与暂存状态 / 桌面端连通性 / 该站点条目数」
-
-**同步与迁移**
-
-- WebDAV 多端「拉取 → 合并 → 推送」，时间戳 + 墓碑冲突合并，重复 ID 自动收敛
-- 导入：Chrome / Edge / Firefox / Bitwarden / 1Password 的 CSV，以及 ZIP / 7z 加密压缩包
-- 导出：标准 CSV；浏览器扩展可一键「提取并打开插件目录」
-
-**运行方式**
-
-- 界面模式 / **后台服务模式**（无窗口，不加载 WebView，常驻约 40 MB）
-- 关窗驻留（macOS Dock / Windows 任务栏），菜单与设置页均可真正退出
-- 系统托盘常驻：菜单栏/通知区入口，提供「显示主窗口 / 锁定密码库 / 退出」，图标复用应用图标
-- 开机自启（macOS LaunchAgent / Windows 启动项）、周期同步
+![Settings](docs/screenshots/settings.png)
 
 ---
 
-## 🛠 技术栈
+## ✨ Features
 
-| 层 | 技术 |
+**Security & encryption**
+
+- Envelope encryption (format `hv=2`): the master password only wraps a random DEK, so changing it never rewrites the vault; recovery codes supported
+- Two ways to unlock: master password / Touch ID (macOS LocalAuthentication)
+- Auto-lock, clipboard clearing on a timer, vault relocation, audit log (last 1000 entries)
+- Vault file permissions `0600`, containing directory `0700`
+
+**Password management**
+
+- Create, edit, delete, favorite, tag; version history with rollback; secure notes; credit cards
+- Trash: soft delete, restore, permanent delete (with tombstones so an old cloud copy cannot resurrect an item)
+- TOTP 2FA: 6-digit codes, QR image import
+- Passkey: software WebAuthn (ECDSA P-256, attestation `none`) for site registration and sign-in
+
+**Browser extension (Manifest V3)**
+
+- Autofill (including forms inside iframes), confirmation before saving, per-account dedupe
+- Save dialog docks to the top-right, auto-dismisses after a **10-second countdown**, stacks in order; it neither dims nor blocks the page
+- Nothing is lost if you ignore it: the toolbar badge shows a green `1`, and “Save to LocalPass” in the popup writes the pending credential
+- Passkey interception with three dialogs (create / use / hand off to the system), each with matching button labels
+- Encrypted offline queue (staged while the desktop app is locked or closed, flushed once a minute)
+- Built-in diagnostics: one panel reports whether the content script is injected, password-field counts per frame, capture/pending state, desktop connectivity and how many items exist for the site
+
+**Sync & migration**
+
+- WebDAV multi-device “pull → merge → push”, timestamp + tombstone conflict resolution, duplicate IDs converge automatically
+- Import: CSV from Chrome / Edge / Firefox / Bitwarden / 1Password, plus encrypted ZIP / 7z archives
+- Export: standard CSV; the desktop app can extract the extension and open its folder in one click
+
+**Run modes**
+
+- App mode / **background service mode** (no window, no WebView, about 40 MB resident)
+- Stay in background on close (macOS Dock / Windows taskbar); the menu and Settings can both quit for real
+- System tray: a menu-bar / notification-area entry with “Show window / Lock vault / Quit”, reusing the app icon
+- Launch at login (macOS LaunchAgent / Windows startup), periodic sync
+
+---
+
+## 🛠 Tech stack
+
+| Layer | Technology |
 |---|---|
-| 桌面框架 | [Wails v2.13](https://wails.io)（Go 1.25 + 系统 WebView） |
-| 后端 | Go：Argon2id、AES-GCM、gowebdav、go-keyring、cbor、zip/7z |
-| 前端 | React 19 + TypeScript + Vite 7 |
-| 扩展 | Manifest V3（原生 JS + Shadow DOM） |
+| Desktop shell | [Wails v2.13](https://wails.io) (Go 1.25 + system WebView) |
+| Backend | Go: Argon2id, AES-GCM, gowebdav, go-keyring, cbor, zip/7z |
+| Frontend | React 19 + TypeScript + Vite 7 |
+| Extension | Manifest V3 (plain JS + Shadow DOM) |
 
 ---
 
-## 🚀 快速开始
+## 🚀 Getting started
 
-环境要求：Go ≥ 1.25、Node.js ≥ 20、[Wails CLI](https://wails.io/docs/gettingstarted/installation)。
+Requirements: Go ≥ 1.25, Node.js ≥ 20 and the [Wails CLI](https://wails.io/docs/gettingstarted/installation).
 
 ```bash
-# 1. 前端依赖
+# 1. Frontend dependencies
 cd frontend && npm install && cd ..
 
-# 2. 开发（前端热重载；顺带生成 frontend/wailsjs 绑定）
+# 2. Development (frontend hot reload; also generates the frontend/wailsjs bindings)
 wails dev
 
-# 3. 生产构建 → build/bin/（macOS 产出 localpass.app）
+# 3. Production build → build/bin/ (macOS produces localpass.app)
 wails build
 ```
 
-> `frontend/wailsjs/` 是 Wails 自动生成的绑定，已加入 `.gitignore`。首次克隆后必须执行一次 `wails dev` / `wails build`（或单独 `wails generate module`），否则单独跑 `npm run build` 会因缺少类型定义失败。
+> `frontend/wailsjs/` holds Wails-generated bindings and is git-ignored. After a fresh clone run `wails dev` / `wails build` (or just `wails generate module`) once, otherwise a bare `npm run build` fails on missing type definitions.
 
 ```bash
-# 打包浏览器扩展 → dist/LocalPass-Extension-<ver>.zip（带结构校验 + sha256）
+# Package the browser extension → dist/LocalPass-Extension-<ver>.zip (structure-checked + sha256)
 ./scripts/package-extension.sh
 
-# 打包安装包 → dist/
-./scripts/package-macos.sh                 # universal + dmg（可 --sign / --notarize）
-./scripts/package-windows.sh               # NSIS 安装包（需 mingw-w64 + makensis）
-./scripts/package-windows.ps1              # Windows 本机构建（推荐）
-./scripts/package-linux.sh                 # ubuntu 22.04 容器内编译 + deb
+# Package installers → dist/
+./scripts/package-macos.sh                 # universal + dmg (supports --sign / --notarize)
+./scripts/package-windows.sh               # NSIS installer (needs mingw-w64 + makensis)
+./scripts/package-windows.ps1              # build natively on Windows (recommended)
+./scripts/package-linux.sh                 # build + deb inside an ubuntu 22.04 container
 
-# 版本号自检（main.go ↔ 扩展 manifest ↔ tag）
-./scripts/check-version.sh v2.1.15
+# Version consistency check (main.go ↔ extension manifest ↔ tag)
+./scripts/check-version.sh v2.2.0
 ```
 
-签名、公证、CI 细节见 [docs/PACKAGING.md](docs/PACKAGING.md)。CI 是两条线：`ci.yml` 管主干/PR 的
-格式、单测、版本一致性与构建冒烟；`release.yml` 在打 tag 后自动出三平台安装包 + 扩展 zip + `SHA256SUMS`，
-建 Release 并把资产挂上去（`git tag v2.1.16 && git push origin v2.1.16`）。
+Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.md). There are two pipelines: `ci.yml` checks formatting, tests, version consistency and build smoke tests on `main` and pull requests; `release.yml` runs on a tag and produces installers for the three platforms plus the extension zip and `SHA256SUMS`, then creates the Release and attaches the assets (`git tag v2.2.0 && git push origin v2.2.0`).
 
 ---
 
-## 📖 使用
+## 📖 Usage
 
-### 首次使用
+### First run
 
-1. 启动应用 → 设置强主密码（**无找回机制**，请牢记；建议另存恢复码）
-2. 解锁：主密码，或在设置中开启 Touch ID
-3. 导入旧数据：「导入」页选择 CSV 或 ZIP/7z 压缩包
-4. 配置同步（可选）：「云端同步」页填 WebDAV（坚果云需用**应用密码**，登录密码会一直 401）
+1. Start the app → choose a strong master password (**there is no recovery mechanism**, so remember it; saving a recovery code is recommended)
+2. Unlock with the master password, or enable Touch ID in Settings
+3. Import old data: pick a CSV or a ZIP / 7z archive on the Import page
+4. Configure sync (optional): enter WebDAV details on Cloud sync (Jianguoyun needs an **app password**; the login password always returns 401)
 
-### 配对浏览器扩展
+### Pairing the browser extension
 
-1. 桌面端「浏览器插件」页 → **提取并打开插件目录**（覆盖 `~/Downloads/LocalPass-Extension`）
-2. `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选该目录
-3. 回桌面端点 **复制到剪贴板**（完整令牌只经此出口；界面只显示 `前4…后4`）
-4. 打开扩展弹窗 → 粘贴令牌 → 保存
-5. 确认 `chrome://extensions` 卡片上的版本与桌面端一致（当前 `2.1.15`）；不一致说明加载的是旧副本，点刷新，或移除多余副本
+1. Desktop app → Browser extension → **Extract and open extension folder** (overwrites `~/Downloads/LocalPass-Extension`)
+2. `chrome://extensions` → enable “Developer mode” → “Load unpacked” → pick that folder
+3. Back in the app, click **Copy to clipboard** (the full token only leaves through here; the UI shows `first4…last4`)
+4. Open the extension popup → paste the token → save
+5. Make sure the version on the `chrome://extensions` card matches the desktop app (currently `2.2.0`); if not, you loaded an old copy — reload it or remove the extra copy
 
-> 令牌 60 秒后从剪贴板自动清空（仅在内容仍是该令牌时）。重新生成令牌后旧令牌立即失效，扩展需重新配对。
+> The clipboard is cleared 60 seconds later (only if it still holds the token). Regenerating the token invalidates the old one immediately and the extension must be re-paired.
 
-### 后台运行
+### Running in the background
 
 ```bash
-# 日常：设置 → 后台服务 → 「切换到服务模式」，界面自动关闭，无需终端
-LocalPass --service                 # 无窗口常驻，扩展随时可用
-LocalPass --service --ask-password  # 钥匙串无密钥时交互输入
-LocalPass --status                  # 运行状态 / 是否解锁 / 累计请求
-LocalPass --stop                    # 优雅停止
-LocalPass --help                    # 全部参数
+# Everyday use: Settings → Background service → “Switch to service mode”; the window closes, no terminal needed
+LocalPass --service                 # run windowless; the extension keeps working
+LocalPass --service --ask-password  # prompt for the password when the keychain has none
+LocalPass --status                  # running state / locked or not / request count
+LocalPass --stop                    # graceful shutdown
+LocalPass --help                    # every flag
 ```
 
-| 参数 | 说明 |
+| Flag | Meaning |
 |---|---|
-| `--service, -s` | 后台服务模式，只提供扩展用的本地 API |
-| `--addr 127.0.0.1:4848` | 监听地址（扩展固定访问 4848，改端口需同步改扩展） |
-| `--keyring` / `--no-keyring` | 是否优先用系统钥匙串解锁（默认启用） |
-| `--ask-password` | 强制交互输入主密码（不回显） |
-| `--password-stdin` | 从标准输入读主密码，适合脚本 / LaunchAgent |
-| `--remember` | 解锁后把密钥写入系统钥匙串，下次免密启动 |
-| `--sync-every 15m` | 周期同步间隔，`0` 关闭（默认 15m） |
-| `--idle-lock 30m` | 空闲多久清空内存密钥，`0` 不清空（默认 0） |
-| `--log <path>` | 日志文件，`-` 输出到标准错误 |
+| `--service, -s` | Background service mode: only the local API used by the extension |
+| `--addr 127.0.0.1:4848` | Listen address (the extension is hard-wired to 4848; changing the port requires changing it too) |
+| `--keyring` / `--no-keyring` | Prefer unlocking through the system keychain (on by default) |
+| `--ask-password` | Force an interactive master-password prompt (no echo) |
+| `--password-stdin` | Read the master password from stdin, for scripts / LaunchAgent |
+| `--remember` | Write the key to the system keychain after unlocking, for password-free starts |
+| `--sync-every 15m` | Periodic sync interval; `0` disables it (default 15m) |
+| `--idle-lock 30m` | Clear the in-memory key after this idle period; `0` never clears (default 0) |
+| `--log <path>` | Log file; `-` writes to stderr |
 
-日志：`~/.localpass/service.log`。完整架构与 API 参考见 [docs/PROJECT.md](docs/PROJECT.md)。
+Logs: `~/.localpass/service.log`. See [docs/PROJECT.md](docs/PROJECT.md) for the full architecture and API reference.
 
-### 扩展在页面上做什么
+### What the extension does on a page
 
-| 场景 | 行为 |
+| Situation | Behaviour |
 |---|---|
-| 聚焦登录框 | 右侧弹出账号候选（需桌面端已解锁），点选后校验指纹 / 系统密码再填充 |
-| 提交登录表单 | 右上角弹「保存密码」确认框：**10 秒倒计时**，数到 0 收起但暂存保留，角标继续亮 `1` |
-| 忽略或关掉卡片 | 点工具栏图标 → 「保存到 LocalPass」（自动改用登录暂存）；也可展开「这个站点为什么没存上？」跑诊断 |
-| 通行密钥登录 | 弹「使用通行密钥登录」，按钮为「取消 / 使用此密钥」（无密钥时为「取消 / 转交系统」） |
-| 桌面端未运行 | 保存走加密离线队列，桌面端恢复后自动补写；弹窗内显示待写入条数 |
+| Focusing a login field | Account suggestions appear on the right (the desktop app must be unlocked); picking one verifies via Touch ID / system password before filling |
+| Submitting a login form | A “Save password?” card appears top-right with a **10-second countdown**; when it hits zero the card collapses but the pending credential is kept and the badge stays `1` |
+| Ignoring or closing the card | Toolbar icon → “Save to LocalPass” (falls back to the pending credential); you can also run “Why wasn't this saved?” diagnostics |
+| Passkey sign-in | “Use a passkey to sign in” with “Cancel / Use this key” buttons (“Cancel / Hand to system” when none exists) |
+| Desktop app not running | Saves go to the encrypted offline queue and are written automatically once it is back; the popup shows how many are waiting |
 
 ---
 
-## 📁 项目结构
+## 📁 Project layout
 
 ```
-├── main.go                 # 入口：CLI 解析、窗口、服务模式分派
-├── app.go                  # 全部对外 Go 方法（Wails Bind）
-├── service.go              # 服务模式：本地 HTTP API 装配
-├── uiwatchdog.go           # WebKit 卡死检测（连续超时写 ui-hang.log 并重启界面）
-├── autostart.go            # 开机自启（LaunchAgent / 启动项）
-├── tray.go                 # 系统托盘（状态栏图标 + 菜单）
-├── core/                   # 核心：加密、存储、合并、审计、TOTP、Passkey、本地服务
+├── main.go                 # Entry: CLI parsing, window, service-mode dispatch
+├── app.go                  # All Go methods exposed to the frontend (Wails Bind)
+├── service.go              # Service mode: local HTTP API wiring
+├── uiwatchdog.go           # WebKit hang detection (writes ui-hang.log and restarts the UI)
+├── autostart.go            # Launch at login (LaunchAgent / startup item)
+├── tray.go                 # System tray (menu-bar icon + menu)
+├── core/                   # Core: crypto, storage, merge, audit, TOTP, Passkey, local API
 │   ├── crypto.go           #   Argon2id + AES-256-GCM
-│   ├── envelope.go         #   信封加密（hv=2）
-│   ├── storage.go store.go #   密码库读写、条目 CRUD
-│   ├── merge.go dedupe.go  #   多端合并、重复 ID 收敛
-│   ├── purge.go migrate.go #   彻底删除标记、旧格式迁移
-│   ├── server.go           #   本地 API（来源白名单 + 配对令牌）
-│   ├── audit.go            #   审计日志
+│   ├── envelope.go         #   Envelope encryption (hv=2)
+│   ├── storage.go store.go #   Vault I/O, item CRUD
+│   ├── merge.go dedupe.go  #   Multi-device merge, duplicate ID convergence
+│   ├── purge.go migrate.go #   Permanent-delete markers, legacy migration
+│   ├── server.go           #   Local API (origin allowlist + pairing token)
+│   ├── audit.go            #   Audit log
 │   └── totp.go passkey.go  #   TOTP / WebAuthn
-├── sync/                   # 同步提供方（WebDAV 实现，OneDrive 占位）
-├── browser-extension/      # Manifest V3 扩展（background / content_script / popup / icons）
-├── frontend/               # React 19 + TS + Vite（components/ 为各页面与弹窗）
-├── build/                  # Wails 构建资源与图标（appicon.png、icon.ico）
-├── scripts/                # 三平台打包、扩展打包、版本校验
-├── docs/                   # PROJECT / PACKAGING / screenshots（界面图）
-└── .github/workflows/      # ci.yml（PR 校验）+ release.yml（打 tag 出包并发版）
+├── sync/                   # Sync providers (WebDAV implemented, OneDrive placeholder)
+├── browser-extension/      # Manifest V3 extension (background / content_script / popup / icons)
+├── frontend/               # React 19 + TS + Vite (components/ holds the views and dialogs)
+├── build/                  # Wails build assets and icons (appicon.png, icon.ico)
+├── scripts/                # Three-platform packaging, extension packaging, version checks
+├── docs/                   # PROJECT / PACKAGING / screenshots
+└── .github/workflows/      # ci.yml (PR checks) + release.yml (tag → build → release)
 ```
 
 ---
 
-## 🔐 数据与安全模型
+## 🔐 Data and security model
 
-本机数据都在 `~/.localpass/`：
+Everything local lives in `~/.localpass/`:
 
-| 文件 | 内容 |
+| File | Contents |
 |---|---|
-| `vault.dat` | 加密密码库（条目、回收站、修改历史、清除标记） |
-| `config.json` | 配置与扩展配对令牌（`0600`） |
-| `audit.json` | 审计日志（最近 1000 条） |
-| `service.log` | 服务模式日志 |
-| `ui-hang.log` | 界面卡死检测记录（仅触发时生成） |
+| `vault.dat` | Encrypted vault (items, trash, version history, purge markers) |
+| `config.json` | Settings and the extension pairing token (`0600`) |
+| `audit.json` | Audit log (last 1000 entries) |
+| `service.log` | Service-mode log |
+| `ui-hang.log` | UI hang records (only created when triggered) |
 
-- 备份只需复制 `vault.dat`；**主密码或恢复码丢了就打不开**，没有后门
-- 本地 API 只监听 `127.0.0.1`，两道闸：`Origin` 必须是 `chrome-extension://` / `moz-extension://`，且除 `/api/status` 外必须携带 `X-LocalPass-Token`（常量时间比较，未配置一律拒绝）
-- 令牌明文存于 `config.json`，同一用户下的其它进程可读；回环为明文 HTTP —— 这是「同机同用户」的固有边界
+- Backing up is just copying `vault.dat`; **lose the master password or recovery code and the vault cannot be opened** — there is no back door
+- The local API binds to `127.0.0.1` and has three gates: `Origin` must be `chrome-extension://` / `moz-extension://`; everything except `/api/status` must carry `X-LocalPass-Token` (constant-time comparison; requests are rejected when no token is configured); and all credentials travel inside an **application-layer encrypted channel** (HKDF-SHA256 from the pairing token, AES-256-GCM per message, nonce + timestamp replay protection) — a local packet capture only sees ciphertext
+- Rejected requests are recorded with source address and port, `Origin`, `User-Agent`, method/path and token state; bursts are coalesced into one alert that shows in the app (banner + toast) and as a system notification.
+- The token is stored in plaintext in `config.json` and is readable by other processes running as the same user; loopback traffic is plain HTTP. That is the inherent boundary of “same machine, same user”
 
 ---
 
-## 🧪 测试
+## 🧪 Tests
 
 ```bash
-go test ./core/... .         # 130 个测试：加密 / 迁移 / 合并 / 审计 / 本地服务准入 / 看门狗…
-go test -race ./core/... .   # 竞态检查
-go vet ./core/... .          # 静态检查
-cd frontend && npm run build # tsc 类型检查 + vite 构建
+go test ./core/... .         # crypto / migration / merge / audit / local-API access / watchdog…
+go test -race ./core/... .   # race detector
+go vet ./core/... .          # static checks
+cd frontend && npm run build # tsc type check + vite build
 ```
 
 ---
 
-## ⚠️ 已知限制
+## ⚠️ Known limitations
 
-- OneDrive 同步仍是占位实现，请使用 WebDAV
-- Passkey 为软件模拟（attestation `none`），不是硬件密钥
-- 托盘图标只有图标 + 三级菜单（显示主窗口 / 锁定 / 退出），没有实时状态文案；关闭「关窗驻留」后关窗即退出
-- 服务模式的自动解锁依赖钥匙串里已有密钥（先用界面解锁一次并勾选「记住」）
-- 加密格式 `hv=2`：升级后**旧版本客户端无法读取**，多设备请一并升级
-- 内网后台（如路由器）把登录按钮做成非标准控件的情况已覆盖 `div` / `img` 形态；仍存不进时用弹窗里的「诊断当前页面」定位
-- 新设备若已自建库，与云端是两份不同的库：在「云端同步 → 接入云端库」输入云端库主密码或恢复码即可合并接入
+- OneDrive sync is still a placeholder — use WebDAV
+- Passkeys are software-simulated (attestation `none`), not hardware keys
+- The tray icon is icon + three menu entries (show window / lock / quit) with no live status text; with “stay in background” off, closing the window quits
+- Automatic unlock in service mode relies on the keychain already holding the key (unlock once in the UI with “remember” enabled)
+- Vault format `hv=2`: after upgrading, **older clients cannot read it** — upgrade every device together
+- Non-standard login buttons on LAN admin panels (e.g. routers) are covered for `div` / `img` shapes; if saving still fails, use “Diagnose this page” in the popup
+- If a new device already had its own vault, it is a different vault from the one in the cloud: go to Cloud sync → Connect cloud vault and enter the cloud vault’s master password or recovery code to merge them
 
 ---
 
-## 📚 文档
+## 🌐 Interface language
 
-- [docs/PROJECT.md](docs/PROJECT.md) — 架构图、API 参考、完整使用指南
-- [docs/PACKAGING.md](docs/PACKAGING.md) — 三平台打包、签名与公证
+The desktop UI ships in Chinese and English. It follows the system language on first launch and can be switched in Settings → About (or from the unlock screen); the choice is remembered.
+
+---
+
+## 📚 Documentation
+
+- [docs/PROJECT.md](docs/PROJECT.md) — architecture diagrams, API reference, full guide (Chinese)
+- [docs/PACKAGING.md](docs/PACKAGING.md) — packaging, signing and notarization for the three platforms (Chinese)
 
 ## 📄 License
 
-内部项目，未指定开源许可。
+Internal project, no open-source license specified.

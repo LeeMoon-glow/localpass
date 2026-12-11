@@ -26,6 +26,75 @@ import SyncView from './components/SyncView';
 import ImportView from './components/ImportView';
 import ExtensionView from './components/ExtensionView';
 import AuditLogView from './components/AuditLogView';
+import { I18nProvider, LangToggle, t as tr } from './i18n';
+
+// 准入失败告警：桌面端检测到本地接口被拒的请求时通过 security:alert 推过来。
+// 字段与 core.AuthFailureSummary 对应。
+interface SecurityAlert {
+  count: number;
+  reason: string;
+  remoteAddr: string;
+  origin: string;
+  userAgent: string;
+  path: string;
+  tokenState: string;
+  last: number;
+}
+
+// ShellFrame 把告警条放在内容上方（占位而非覆盖）：
+// 早先试过 position:fixed 浮层，结果压住了侧边栏顶部与列表标题栏。
+function ShellFrame({ alert, onDismiss, onOpenLog, children }: {
+  alert: SecurityAlert | null;
+  onDismiss: () => void;
+  onOpenLog: () => void;
+  children: React.ReactNode;
+}) {
+  if (!alert) return <>{children}</>;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
+      <SecurityBanner alert={alert} onDismiss={onDismiss} onOpenLog={onOpenLog} />
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>{children}</div>
+    </div>
+  );
+}
+
+function SecurityBanner({ alert, onDismiss, onOpenLog }: { alert: SecurityAlert; onDismiss: () => void; onOpenLog: () => void }) {
+  return (
+    <div
+      role="alert"
+      style={{
+        display: 'flex',
+        gap: 12,
+        alignItems: 'flex-start',
+        margin: 0,
+        padding: '10px 14px',
+        borderRadius: 0,
+        // 作为顶部通栏：只留底边线，避免压住/挤开左右栏的圆角视觉
+        border: 'none',
+        borderBottom: '1px solid rgba(220, 38, 38, .35)',
+        background: 'rgba(220, 38, 38, .08)',
+        color: 'var(--text)',
+        fontSize: 13,
+        lineHeight: 1.6,
+      }}
+    >
+      <Icon name="alert" size={16} />
+      <div style={{ flex: 1 }}>
+        <div style={{ fontWeight: 600 }}>{tr('检测到未授权的本地访问')}</div>
+        <div style={{ color: 'var(--text-2)' }}>
+          {tr('最近 {count} 次请求被拒绝：{path}', { count: String(alert.count), path: alert.path || '—' })}
+          <br />
+          {tr('来源 {remote} · Origin {origin}', { remote: alert.remoteAddr || '—', origin: alert.origin || '—' })}
+        </div>
+        <div style={{ color: 'var(--text-3)', marginTop: 2 }}>
+          {tr('如非本人操作，请更换扩展配对令牌，并检查本机是否有可疑程序。')}
+        </div>
+      </div>
+      <button className="btn btn-ghost btn-sm" onClick={onOpenLog}>{tr('打开操作日志')}</button>
+      <button className="btn btn-ghost btn-sm" onClick={onDismiss} aria-label={tr('知道了')}>{tr('知道了')}</button>
+    </div>
+  );
+}
 
 const LIBRARY_VIEWS = new Set(['all', 'fav', 'recent', 'trash', 'login', 'passkey', 'note', 'card', 'health']);
 
@@ -45,7 +114,20 @@ function Shell() {
   const [counts, setCounts] = useState<SidebarCounts>({ all: 0, fav: 0, trash: 0, weak: 0 });
   const [dataVersion, setDataVersion] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  const [syncLabel, setSyncLabel] = useState('已同步');
+  const [syncLabel, setSyncLabel] = useState(tr("已同步"));
+
+  const [secAlert, setSecAlert] = useState<SecurityAlert | null>(null);
+
+  // 有请求被拒 → 顶部告警条 + toast。事件来自 app.go 的 notifyAuthFailure，
+  // 连发的探测已在 Go 侧聚合成一条，这里不会刷屏。
+  useEffect(() => {
+    const off = EventsOn('security:alert', (payload: SecurityAlert) => {
+      if (!payload) return;
+      setSecAlert(payload);
+      toast(tr('检测到未授权的本地访问'), 'error');
+    });
+    return () => { if (typeof off === 'function') off(); };
+  }, [toast]);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -273,15 +355,15 @@ function Shell() {
   const manualSync = async () => {
     if (syncing) return;
     setSyncing(true);
-    setSyncLabel('正在同步…');
+    setSyncLabel(tr("正在同步…"));
     try {
       await TriggerManualSync();
       setDataVersion((v) => v + 1);
-      setSyncLabel('已同步 · 刚刚');
-      toast('云端同步完成', 'success');
+      setSyncLabel(tr("已同步 · 刚刚"));
+      toast(tr("云端同步完成"), 'success');
     } catch (err) {
-      setSyncLabel('同步失败');
-      toast('同步失败：' + String(err), 'error');
+      setSyncLabel(tr("同步失败"));
+      toast(tr("同步失败：") + String(err), 'error');
     } finally {
       setSyncing(false);
     }
@@ -290,23 +372,28 @@ function Shell() {
   /* ------------------------------ 渲染 ------------------------------ */
 
   if (initialized === null) {
-    return <div className="unlock-screen"><div className="unlock-card"><p>正在加载密码库…</p></div></div>;
+    return <div className="unlock-screen"><div className="unlock-card"><p>{tr("正在加载密码库…")}</p></div></div>;
   }
 
   if (!unlocked) {
     return (
+      <ShellFrame
+        alert={secAlert}
+        onDismiss={() => setSecAlert(null)}
+        onOpenLog={() => setSecAlert(null)}
+      >
       <div className="unlock-screen">
         <div className="unlock-card">
           <div className="unlock-mark"><BrandMark size={52} decorative /></div>
-          <h1>{initialized ? '解锁 LocalPass' : '创建密码库'}</h1>
-          <p>{initialized ? '输入主密码以解密你的保险库' : '设置一个强主密码，遗忘后数据无法恢复'}</p>
+          <h1>{initialized ? tr("解锁 LocalPass") : tr("创建密码库")}</h1>
+          <p>{initialized ? tr("输入主密码以解密你的保险库") : tr("设置一个强主密码，遗忘后数据无法恢复")}</p>
 
           <form onSubmit={submit}>
             {recoveryMode ? (
               <input
                 className="input"
                 type="text"
-                placeholder="恢复码（格式 XXXX-XXXX-…）"
+                placeholder={tr("恢复码（格式 XXXX-XXXX-…）")}
                 value={recoveryCode}
                 onChange={(e) => setRecoveryCode(e.target.value)}
                 autoFocus
@@ -317,7 +404,7 @@ function Shell() {
               <input
                 className="input"
                 type="password"
-                placeholder="主密码"
+                placeholder={tr("主密码")}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoFocus
@@ -326,11 +413,11 @@ function Shell() {
             )}
             {error && <div className="unlock-err">{error}</div>}
             <button className="btn btn-primary" type="submit" disabled={submitting}>
-              {submitting ? '处理中…' : recoveryMode ? '用恢复码解锁' : initialized ? '解锁' : '创建并加密'}
+              {submitting ? tr("处理中…") : recoveryMode ? tr("用恢复码解锁") : initialized ? tr("解锁") : tr("创建并加密")}
             </button>
             {initialized && biometric && !recoveryMode && (
               <button className="btn btn-secondary" type="button" onClick={unlockByBiometric}>
-                <Icon name="fingerprint" size={15} />使用触控 ID
+                <Icon name="fingerprint" size={15} />{tr("使用触控 ID")}
               </button>
             )}
             {initialized && (
@@ -342,16 +429,22 @@ function Shell() {
                   setError('');
                 }}
               >
-                {recoveryMode ? '改用主密码' : '忘记主密码？用恢复码解锁'}
+                {recoveryMode ? tr("改用主密码") : tr("忘记主密码？用恢复码解锁")}
               </button>
             )}
           </form>
 
           <div className="unlock-hint">
-            数据仅存于本机 · 主密码不会被上传{initialized ? ' · 恢复码可在「设置」中生成' : ''}
+            {tr("数据仅存于本机 · 主密码不会被上传")}{initialized ? tr(" · 恢复码可在「设置」中生成") : ''}
+          </div>
+          {/* 语言切换必须出现在解锁页：非中文用户第一眼看到的就是这一屏，
+              入口只在设置里的话，得先读懂中文界面才能进去改语言。 */}
+          <div style={{ marginTop: 14, display: 'flex', justifyContent: 'center' }}>
+            <LangToggle compact />
           </div>
         </div>
       </div>
+      </ShellFrame>
     );
   }
 
@@ -359,10 +452,15 @@ function Shell() {
   const noDetail = isLibrary && !detailOpen;
 
   return (
-    <div
-      className={`app ${isLibrary ? '' : 'tool-mode'} ${noDetail ? 'no-detail' : ''}`}
-      style={{ '--list-w': `${listW}px` } as React.CSSProperties}
-    >
+      <ShellFrame
+        alert={secAlert}
+        onDismiss={() => setSecAlert(null)}
+        onOpenLog={() => { setSecAlert(null); setView('audit'); }}
+      >
+      <div
+        className={`app ${isLibrary ? '' : 'tool-mode'} ${noDetail ? 'no-detail' : ''}`}
+        style={{ '--list-w': `${listW}px`, height: '100%' } as React.CSSProperties}
+      >
       <Sidebar
         view={view}
         onView={setView}
@@ -396,14 +494,17 @@ function Shell() {
       ) : (
         <AuditLogView />
       )}
-    </div>
+      </div>
+      </ShellFrame>
   );
 }
 
 export default function App() {
   return (
-    <ToastProvider>
-      <Shell />
-    </ToastProvider>
+    <I18nProvider>
+      <ToastProvider>
+        <Shell />
+      </ToastProvider>
+    </I18nProvider>
   );
 }

@@ -17,26 +17,27 @@ import ItemDetail from './ItemDetail';
 import ItemDrawer from './ItemDrawer';
 import PaneResizer from './PaneResizer';
 import Favicon from './Favicon';
+import { t as tr } from '../i18n';
 
 type Chip = 'all' | 'totp' | 'weak' | 'passkey';
 
 const TITLES: Record<string, string> = {
-  all: '全部项目',
-  fav: '收藏',
-  recent: '最近使用',
-  trash: '回收站',
-  login: '登录',
-  passkey: '通行密钥',
-  note: '安全笔记',
-  card: '银行卡',
-  health: '安全体检',
+  all: tr("全部项目"),
+  fav: tr("收藏"),
+  recent: tr("最近使用"),
+  trash: tr("回收站"),
+  login: tr("登录"),
+  passkey: tr("通行密钥"),
+  note: tr("安全笔记"),
+  card: tr("银行卡"),
+  health: tr("安全体检"),
 };
 
 const CHIPS: Array<{ id: Chip; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'totp', label: '有 2FA' },
-  { id: 'weak', label: '弱密码' },
-  { id: 'passkey', label: '支持通行密钥' },
+  { id: 'all', label: tr("全部") },
+  { id: 'totp', label: tr("有 2FA") },
+  { id: 'weak', label: tr("弱密码") },
+  { id: 'passkey', label: tr("支持通行密钥") },
 ];
 
 function isLogin(t?: string) {
@@ -267,11 +268,11 @@ export default function LibraryView({
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      toast(`已复制${label} · 60 秒后自动清除剪贴板`, 'success');
+      toast(tr('已复制{v} · 60 秒后自动清除剪贴板', { v: label }), 'success');
       if (clipboardTimer.current) clearTimeout(clipboardTimer.current);
       clipboardTimer.current = window.setTimeout(() => { ClearClipboard(); }, 60000);
     } catch {
-      toast('复制失败，请检查剪贴板权限', 'error');
+      toast(tr("复制失败，请检查剪贴板权限"), 'error');
     }
   };
 
@@ -292,7 +293,7 @@ export default function LibraryView({
       await UpdatePassword(new core.PasswordItem({ ...item, isFavorite: !item.isFavorite }));
       await load();
     } catch (err) {
-      toast('操作失败：' + String(err), 'error');
+      toast(tr("操作失败：") + String(err), 'error');
     }
   };
 
@@ -302,10 +303,10 @@ export default function LibraryView({
     try {
       await DeletePassword(deleteTarget.id);
       setDeleteTarget(null);
-      toast('已移到回收站，可随时恢复', 'success');
+      toast(tr("已移到回收站，可随时恢复"), 'success');
       await load();
     } catch (err) {
-      toast('删除失败：' + String(err), 'error');
+      toast(tr("删除失败：") + String(err), 'error');
     } finally {
       setBusy(false);
     }
@@ -317,10 +318,10 @@ export default function LibraryView({
     try {
       await HardDeletePassword(purgeTarget.id);
       setPurgeTarget(null);
-      toast('已彻底删除，无法恢复', 'success');
+      toast(tr("已彻底删除，无法恢复"), 'success');
       await load();
     } catch (err) {
-      toast('删除失败：' + String(err), 'error');
+      toast(tr("删除失败：") + String(err), 'error');
     } finally {
       setBusy(false);
     }
@@ -332,10 +333,10 @@ export default function LibraryView({
     try {
       const n = await PurgeLegacyPhantoms();
       setPurgePhantomsOpen(false);
-      toast(n > 0 ? `已清理 ${n} 条旧版本占位记录` : '没有可清理的占位记录', 'success');
+      toast(n > 0 ? tr('已清理 {n} 条旧版本占位记录', { n }) : tr("没有可清理的占位记录"), 'success');
       await load();
     } catch (err) {
-      toast('清理失败：' + String(err), 'error');
+      toast(tr("清理失败：") + String(err), 'error');
     } finally {
       setBusy(false);
     }
@@ -344,10 +345,10 @@ export default function LibraryView({
   const restore = async (item: core.PasswordItem) => {
     try {
       await RestoreDeleted(item.id);
-      toast('已恢复到「全部项目」', 'success');
+      toast(tr("已恢复到「全部项目」"), 'success');
       await load();
     } catch (err) {
-      toast('恢复失败：' + String(err), 'error');
+      toast(tr("恢复失败：") + String(err), 'error');
     }
   };
 
@@ -358,10 +359,10 @@ export default function LibraryView({
       const ver = restoreVer;
       await RestoreVersion(selected.id, ver);
       setRestoreVer(null);
-      toast(`已恢复到 v${ver}，并生成一个新版本`, 'success');
+      toast(tr('已恢复到 v{v}，并生成一个新版本', { v: ver }), 'success');
       await load();
     } catch (err) {
-      toast('恢复失败：' + String(err), 'error');
+      toast(tr("恢复失败：") + String(err), 'error');
     } finally {
       setBusy(false);
     }
@@ -369,7 +370,7 @@ export default function LibraryView({
 
   /* ------------------------------ 渲染 ------------------------------ */
 
-  const title = TITLES[view] || '全部项目';
+  const title = TITLES[view] || tr("全部项目");
   const weakIds = new Set(items.filter(isWeakPassword).map((i) => i.id));
 
   return (
@@ -382,8 +383,8 @@ export default function LibraryView({
             <div className="spacer" />
             <button
               className={`icon-btn ${detailOpen ? 'active' : ''}`}
-              title={detailOpen ? '收起详情栏 (⌘I)' : '展开详情栏 (⌘I)'}
-              aria-label={detailOpen ? '收起详情栏' : '展开详情栏'}
+              title={detailOpen ? tr("收起详情栏 (⌘I)") : tr("展开详情栏 (⌘I)")}
+              aria-label={detailOpen ? tr("收起详情栏") : tr("展开详情栏")}
               aria-pressed={detailOpen}
               onClick={() => onDetailOpen(!detailOpen)}
             >
@@ -391,12 +392,12 @@ export default function LibraryView({
             </button>
             <button
               className={`icon-btn ${sort === 'name' ? 'active' : ''}`}
-              title={sort === 'updated' ? '当前：最近修改 · 点击按名称排序' : '当前：名称 A→Z · 点击按最近修改排序'}
-              aria-label={sort === 'updated' ? '按名称排序' : '按最近修改排序'}
+              title={sort === 'updated' ? tr("当前：最近修改 · 点击按名称排序") : tr("当前：名称 A→Z · 点击按最近修改排序")}
+              aria-label={sort === 'updated' ? tr("按名称排序") : tr("按最近修改排序")}
               onClick={() => {
                 const next = sort === 'updated' ? 'name' : 'updated';
                 setSort(next);
-                toast(next === 'name' ? '已按名称排序' : '已按最近修改排序');
+                toast(next === 'name' ? tr("已按名称排序") : tr("已按最近修改排序"));
               }}
             >
               <Icon name="sort" size={15} />
@@ -405,14 +406,14 @@ export default function LibraryView({
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => setPurgePhantomsOpen(true)}
-                title="v1 迁移只记了被删条目的 ID，没有内容可恢复，可一次性清掉"
+                title={tr("v1 迁移只记了被删条目的 ID，没有内容可恢复，可一次性清掉")}
               >
-                <Icon name="trash" size={13} />清理占位记录 {phantomIds.length}
+                <Icon name="trash" size={13} />{tr("清理占位记录")} {phantomIds.length}
               </button>
             )}
             {!isTrash && (
               <button className="btn btn-primary btn-sm" onClick={openCreate}>
-                <Icon name="plus" size={13} />新建
+                <Icon name="plus" size={13} />{tr("新建")}
               </button>
             )}
           </div>
@@ -422,7 +423,7 @@ export default function LibraryView({
             <input
               ref={searchRef}
               type="text"
-              placeholder={isTrash ? '搜索已删除的项目' : '搜索标题、账号、网址或标签'}
+              placeholder={isTrash ? tr("搜索已删除的项目") : tr("搜索标题、账号、网址或标签")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               spellCheck={false}
@@ -452,38 +453,38 @@ export default function LibraryView({
               <span className="hs-num">{health.score}</span>
               <span className="hs-max">/100</span>
               <span className={`hs-grade ${health.score >= 85 ? 'ok' : health.score >= 60 ? 'warn' : 'err'}`}>
-                {health.score >= 85 ? '状况良好' : health.score >= 60 ? '有待改善' : '风险较高'}
+                {health.score >= 85 ? tr("状况良好") : health.score >= 60 ? tr("有待改善") : tr("风险较高")}
               </span>
             </div>
             <div className={`hs-bar ${health.score >= 85 ? 'ok' : health.score >= 60 ? 'warn' : 'err'}`}>
               <i style={{ width: `${health.score}%` }} />
             </div>
             <div className="hs-stats">
-              <div><b>{health.weak}</b><span>弱密码</span></div>
-              <div><b>{health.reused}</b><span>重复使用</span></div>
-              <div><b>{health.no2fa}</b><span>未开 2FA</span></div>
+              <div><b>{health.weak}</b><span>{tr("弱密码")}</span></div>
+              <div><b>{health.reused}</b><span>{tr("重复使用")}</span></div>
+              <div><b>{health.no2fa}</b><span>{tr("未开 2FA")}</span></div>
             </div>
-            <p className="hs-note">共 {health.total} 个登录密码参与体检</p>
+            <p className="hs-note">{tr("共")} {health.total} {tr("个登录密码参与体检")}</p>
           </div>
         )}
 
         <div className="rows" ref={listRef}>
           {loading ? (
-            <div className="list-empty">正在解锁密码库…</div>
+            <div className="list-empty">{tr("正在解锁密码库…")}</div>
           ) : list.length === 0 ? (
             <div className="list-empty">
               <Icon name={isTrash ? 'trash' : query ? 'search' : 'shieldCheck'} size={26} />
-              <div>{query ? '没有匹配的项目' : isTrash ? '回收站是空的' : view === 'health' ? '没有发现风险项' : '这里还没有项目'}</div>
+              <div>{query ? tr("没有匹配的项目") : isTrash ? tr("回收站是空的") : view === 'health' ? tr("没有发现风险项") : tr("这里还没有项目")}</div>
               <div style={{ marginTop: 4, fontSize: 12 }}>
-                {query ? '换个关键词，或清除筛选条件' : isTrash ? '删除的项目会出现在这里，可随时恢复' : view === 'health' ? '弱密码与重复使用的密码会出现在这里' : '点击右上角「新建」添加第一条记录'}
+                {query ? tr("换个关键词，或清除筛选条件") : isTrash ? tr("删除的项目会出现在这里，可随时恢复") : view === 'health' ? tr("弱密码与重复使用的密码会出现在这里") : tr("点击右上角「新建」添加第一条记录")}
               </div>
             </div>
           ) : (
             keyed.map(({ item, key }) => {
               const sub = isTrash
-                ? `删除于 ${fmtDateShort(item.deletedAt)}`
+                ? tr('删除于 {v}', { v: fmtDateShort(item.deletedAt) })
                 : item.type === 'secure_note'
-                  ? '安全笔记'
+                  ? tr("安全笔记")
                   : item.username || hostOf(item.url) || typeLabel(item.type);
               return (
                 <button
@@ -498,7 +499,7 @@ export default function LibraryView({
                 >
                   <Favicon item={item} />
                   <span className="row-main">
-                    <span className="row-title">{item.title || '(无标题)'}</span>
+                    <span className="row-title">{item.title || tr("(无标题)")}</span>
                     <span className="row-sub">{sub}</span>
                   </span>
                   <span className="row-meta">
@@ -541,11 +542,11 @@ export default function LibraryView({
           ) : (
             <EmptyState
               icon="shieldCheck"
-              title={isTrash ? '回收站为空' : '选择一个项目'}
-              desc={isTrash ? '删除的项目会保留在这里，恢复后回到全部项目。' : '从左侧列表选择条目查看详情，或按 ⌘N 新建一条记录。'}
+              title={isTrash ? tr("回收站为空") : tr("选择一个项目")}
+              desc={isTrash ? tr("删除的项目会保留在这里，恢复后回到全部项目。") : tr("从左侧列表选择条目查看详情，或按 ⌘N 新建一条记录。")}
               action={!isTrash ? (
                 <button className="btn btn-primary" onClick={openCreate}>
-                  <Icon name="plus" size={14} />新建项目
+                  <Icon name="plus" size={14} />{tr("新建项目")}
                 </button>
               ) : undefined}
             />
@@ -563,9 +564,9 @@ export default function LibraryView({
 
       <Dialog
         open={!!deleteTarget}
-        title="删除这个项目？"
-        description={`「${deleteTarget?.title || ''}」将被移到回收站，完整历史一并保留，可随时恢复。`}
-        confirmText="移到回收站"
+        title={tr("删除这个项目？")}
+        description={tr('「{t}」将被移到回收站，完整历史一并保留，可随时恢复。', { t: deleteTarget?.title || '' })}
+        confirmText={tr("移到回收站")}
         danger
         busy={busy}
         onCancel={() => setDeleteTarget(null)}
@@ -574,9 +575,9 @@ export default function LibraryView({
 
       <Dialog
         open={!!purgeTarget}
-        title="彻底删除？"
-        description={`「${purgeTarget?.title || ''}」及其全部历史版本将被永久擦除，无法找回。`}
-        confirmText="彻底删除"
+        title={tr("彻底删除？")}
+        description={tr('「{t}」及其全部历史版本将被永久擦除，无法找回。', { t: purgeTarget?.title || '' })}
+        confirmText={tr("彻底删除")}
         danger
         busy={busy}
         onCancel={() => setPurgeTarget(null)}
@@ -585,9 +586,9 @@ export default function LibraryView({
 
       <Dialog
         open={purgePhantomsOpen}
-        title="清理旧版本占位记录？"
-        description={`回收站里有 ${phantomIds.length} 条 v1 迁移留下的占位记录——旧格式只保存了被删条目的 ID，没有内容，恢复不了。清理会把这些记录永久擦除，其它条目不受影响。`}
-        confirmText={`清理 ${phantomIds.length} 条`}
+        title={tr("清理旧版本占位记录？")}
+        description={tr('回收站里有 {n} 条 v1 迁移留下的占位记录——旧格式只保存了被删条目的 ID，没有内容，恢复不了。清理会把这些记录永久擦除，其它条目不受影响。', { n: phantomIds.length })}
+        confirmText={tr('清理 {n} 条', { n: phantomIds.length })}
         danger
         busy={busy}
         onCancel={() => setPurgePhantomsOpen(false)}
@@ -596,9 +597,9 @@ export default function LibraryView({
 
       <Dialog
         open={restoreVer !== null}
-        title={`恢复到 v${restoreVer ?? ''}？`}
-        description="当前内容会被该版本覆盖。恢复会生成一个新版本，已有历史不会被改写。"
-        confirmText="恢复到此版本"
+        title={tr('恢复到 v{v}？', { v: restoreVer ?? '' })}
+        description={tr("当前内容会被该版本覆盖。恢复会生成一个新版本，已有历史不会被改写。")}
+        confirmText={tr("恢复到此版本")}
         busy={busy}
         onCancel={() => setRestoreVer(null)}
         onConfirm={confirmRestoreVersion}

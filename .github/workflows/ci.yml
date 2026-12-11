@@ -55,11 +55,20 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # 界面文案是「中文原文当 key」的：源码里 tr("…") 用的每个 key 都必须在
+      # frontend/src/i18n/en.ts 有词条，否则英文界面会回退成中文。这里挡住漏译。
+      - name: 界面文案词表检查
+        run: node scripts/check-i18n.mjs
+
       - name: 单元测试
         env:
           # 测试会读写 HOME 下的库/审计目录，指到 runner 临时目录，别碰真实 ~/.localpass
           HOME: ${{ runner.temp }}
         run: go test -timeout 900s ./...
+
+      # 扩展侧的加密实现与 Go 侧必须派生出同一把密钥：这里有跨语言固定测试向量
+      - name: 扩展加密通道测试
+        run: node browser-extension/test/chan_test.mjs
 
       - name: 浏览器扩展静态检查
         run: |

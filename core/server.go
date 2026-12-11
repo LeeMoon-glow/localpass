@@ -48,6 +48,20 @@ type LocalServer struct {
 	AuditManager *AuditManager
 	// Logf 可选日志出口，nil 时丢弃（服务模式会注入写文件的 logger）。
 	Logf func(format string, args ...any)
+
+	// AlertFunc 在出现准入失败时被回调一次（带聚合计数），由应用层决定如何提醒用户。
+	// 回调在独立 goroutine 中执行，实现里不要长时间阻塞。
+	AlertFunc func(summary AuthFailureSummary)
+
+	alertMu    sync.Mutex
+	alertSum   *AuthFailureSummary
+	alertTimer *time.Timer
+
+	// 加密通道的防重放缓存：已用过的请求 nonce。
+	seenMu sync.Mutex
+	seen   *Seen
+	// alertDelay 覆盖告警去抖窗口（仅测试用；为零时取 alertDebounce）。
+	alertDelay time.Duration
 }
 
 // LocalServerStats 本地服务运行快照，供 UI / --status 展示。
@@ -135,7 +149,8 @@ func (s *LocalServer) Start(addr string) error {
 	}
 
 	srv := &http.Server{
-		Handler:           s.track(s.guard(mux)),
+		// 顺序：活跃度统计 → 来源/令牌准入 → 应用层解密/加密 → 路由
+		Handler:           s.track(s.guard(s.secure(mux))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      20 * time.Second,
@@ -167,6 +182,7 @@ func (s *LocalServer) Stop() {
 	if srv == nil {
 		return
 	}
+	s.stopAlerts()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
@@ -264,13 +280,15 @@ func (s *LocalServer) guard(next http.Handler) http.Handler {
 
 		if r.Method == http.MethodOptions {
 			if !isExtensionOrigin(origin) {
-				w.WriteHeader(http.StatusForbidden)
+				// 预检被拒同样要留痕：正常页面不会对本机端口发预检，这基本就是网页在试探。
+				s.deny(w, r, "非扩展来源（预检）: "+origin, http.StatusForbidden)
 				return
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-LocalPass-Token, X-LocalPass-Ext-Version")
+			w.Header().Set("Access-Control-Allow-Headers",
+				"Content-Type, X-LocalPass-Token, X-LocalPass-Ext-Version, X-LP-Enc, X-LP-Nonce, X-LP-Ts")
 			w.Header().Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -319,13 +337,21 @@ func (s *LocalServer) tokenOK(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-// deny 记录并拒绝请求。被拒请求可能被恶意页面高频刷，日志按秒节流。
+// deny 记录并拒绝请求。
+//
+// 被拒请求可能被恶意页面高频刷，写盘与打屏按秒节流；但每一次都会进入告警聚合，
+// 所以「有失败发生过」不会被节流吞掉（聚合结果由 flushAlert 交付并落审计）。
+// 留痕内容包含来源地址与端口、Origin、UA、方法与路径、令牌状态 —— 事后要能回答
+// 「是谁在什么时候试了什么」，只有一条 "denied" 是没用的。
 func (s *LocalServer) deny(w http.ResponseWriter, r *http.Request, reason string, code int) {
+	s.recordAuthFailure(r, reason)
+
 	now := time.Now().UnixMilli()
 	if last := lastDenyLog.Load(); now-last > 1000 && lastDenyLog.CompareAndSwap(last, now) {
-		s.logf("[server] 拒绝 %s %s：%s", r.Method, r.URL.Path, reason)
+		detail := newAuthFailure(r, reason, s.tokenStateFor(r), now)
+		s.logf("[server] 拒绝请求：%s", detail.Detail())
 		if s.AuditManager != nil {
-			s.AuditManager.LogEvent("EXTENSION", "请求被拒绝", r.URL.Path, "DENIED", reason)
+			s.AuditManager.LogEvent("EXTENSION", "请求被拒绝", detail.Path, "DENIED", detail.Detail())
 		}
 	}
 	http.Error(w, "denied", code)

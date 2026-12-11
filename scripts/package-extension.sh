@@ -31,12 +31,13 @@ rm -f "${OUT}"
   zip -rq "${ROOT}/${OUT}" . \
     -x '*.DS_Store' \
     -x '__MACOSX/*' \
-    -x '.git/*'
+    -x '.git/*' \
+    -x 'test/*'
 )
 
 # 结构校验：manifest 必须在顶层，图标与三个脚本缺一不可
 LIST="$(unzip -Z1 "${OUT}")"
-for f in manifest.json background.js content_script.js popup.html popup.js icons/128.png; do
+for f in manifest.json background.js chan.js content_script.js popup.html popup.js icons/128.png; do
   grep -qx "${f}" <<<"${LIST}" || { echo "zip 里缺少 ${f}（检查是否多套了一层目录）" >&2; exit 1; }
 done
 

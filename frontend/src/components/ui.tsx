@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from './icons';
+import { t as tr } from '../i18n';
 
 /* ------------------------------- Toast ------------------------------- */
 
@@ -42,8 +43,8 @@ export function Dialog({
   open,
   title,
   description,
-  confirmText = '确定',
-  cancelText = '取消',
+  confirmText = tr("确定"),
+  cancelText = tr("取消"),
   danger = false,
   busy = false,
   onConfirm,
@@ -90,7 +91,7 @@ export function Dialog({
             onClick={onConfirm}
             disabled={busy}
           >
-            {busy ? '处理中…' : confirmText}
+            {busy ? tr("处理中…") : confirmText}
           </button>
         </div>
       </div>
@@ -210,17 +211,17 @@ export function hostOf(url?: string): string {
 }
 
 export const TYPE_LABEL: Record<string, string> = {
-  password: '登录',
-  login: '登录',
-  passkey: '通行密钥',
-  secure_note: '安全笔记',
-  note: '安全笔记',
-  credit_card: '银行卡',
-  card: '银行卡',
+  password: tr("登录"),
+  login: tr("登录"),
+  passkey: tr("通行密钥"),
+  secure_note: tr("安全笔记"),
+  note: tr("安全笔记"),
+  credit_card: tr("银行卡"),
+  card: tr("银行卡"),
 };
 
 export function typeLabel(t?: string) {
-  return TYPE_LABEL[t || 'password'] || '登录';
+  return TYPE_LABEL[t || 'password'] || tr("登录");
 }
 
 export function pwScore(p: string): number {
@@ -250,10 +251,10 @@ export function isWeakPassword(item: { type?: string; password?: string }): bool
 }
 
 export function pwLabel(score: number, empty: boolean): string {
-  if (empty) return '建议 16 位以上，混合大小写、数字与符号';
-  if (score <= 1) return '弱 · 容易被猜到';
-  if (score <= 3) return '中等 · 建议再加长';
-  return '强 · 很好';
+  if (empty) return tr("建议 16 位以上，混合大小写、数字与符号");
+  if (score <= 1) return tr("弱 · 容易被猜到");
+  if (score <= 3) return tr("中等 · 建议再加长");
+  return tr("强 · 很好");
 }
 
 export function generatePassword(len = 18): string {
@@ -279,11 +280,11 @@ export function relativeTime(ts?: number): string {
   if (!ts) return '';
   const diff = Date.now() - ts;
   const min = Math.floor(diff / 60000);
-  if (min < 1) return '刚刚';
-  if (min < 60) return `${min} 分钟前`;
+  if (min < 1) return tr("刚刚");
+  if (min < 60) return tr('{n} 分钟前', { n: min });
   const h = Math.floor(min / 60);
-  if (h < 24) return `${h} 小时前`;
+  if (h < 24) return tr('{n} 小时前', { n: h });
   const d = Math.floor(h / 24);
-  if (d < 30) return `${d} 天前`;
+  if (d < 30) return tr('{n} 天前', { n: d });
   return fmtDateShort(ts);
 }

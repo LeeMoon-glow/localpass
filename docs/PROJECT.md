@@ -419,12 +419,36 @@ classDiagram
 
 ### 本地服务（浏览器扩展）准入
 
-所有 `/api/*` 请求经过两道闸（`core/server.go` 的 `guard`）：
+所有 `/api/*` 请求经过三道闸（`core/server.go` 的 `guard` + `core/cryptchan.go` 的 `secure`）：
 
 | 闸 | 规则 |
 |---|---|
 | 来源 | 带 `Origin` 的请求必须是 `chrome-extension://` / `moz-extension://`；网页来源一律 403（预检同样），CORS 只回显扩展来源，不再 `Access-Control-Allow-Origin: *` |
 | 令牌 | 除 `/api/status` 外必须带 `X-LocalPass-Token`（或 `Authorization: Bearer`），与 `config.json` 里的 `extensionToken` 常量时间比较；未配置令牌时一律拒绝 |
+| 加密通道 | 除预检与 `/api/status` 外，请求必须带 `X-LP-Enc: v1` / `X-LP-Nonce` / `X-LP-Ts`，请求与响应体都是 AES-256-GCM 密文（密钥由令牌 HKDF 派生）。缺头的老扩展返回 **426**，解密失败／时间戳越界／nonce 重放返回 400 |
+
+#### 加密通道（`core/cryptchan.go` ↔ `browser-extension/chan.js`）
+
+| 项 | 说明 |
+|---|---|
+| 根密钥 | `K = HKDF-SHA256(ikm=配对令牌, salt=空, info="localpass-ext-v1")`，32 字节 |
+| 每请求密钥 | `K_req = HKDF-SHA256(ikm=K, salt=请求 nonce, info="lp-req")`；响应同理用 `info="lp-res"` |
+| 传输编码 | 请求体 / 响应体是 `base64url(密文‖tag)`；GET/HEAD 无请求体（fetch 禁止），响应仍加密 |
+| 防重放 | 服务端校验 `X-LP-Ts` 在 ±120 秒内，并缓存已用 nonce（上限 8192 条，超限先清过期再整体重置） |
+| 不加密的端点 | `OPTIONS`（无响应体）与 `/api/status`（只报运行状态、不含凭据，供扩展弹窗探活） |
+| 跨语言一致性 | `core/cryptchan_test.go` 与 `browser-extension/test/chan_test.mjs` 共用同一组固定向量；CI 两条都跑 |
+
+为什么不做 TLS：浏览器不会信任回环地址上的自签证书，扩展也无法给 `fetch` 装自定义 CA，
+`https://127.0.0.1` 只会换成证书错误，所以在应用层做。
+
+#### 准入失败留痕与告警
+
+被拒请求（403/401、预检被拒、加密通道失败）都会记录：
+
+- 审计日志（`EXTENSION`/DENIED 或 FAILED）：**来源地址与端口、`Origin`、`User-Agent`、方法与路径、令牌状态**（缺失／不匹配／有效但来源被拒）；
+- 控制台日志与 `service.log` 按秒节流，避免被扫描器刷爆；
+- 首次失败后 3 秒窗口内的连发事件聚合成一条 `AuthFailureSummary`，经 `AlertFunc` 回调：
+  GUI 模式弹出界面横幅 + toast，并发系统通知；服务模式只落审计与日志。
 
 `/api/passwords` 仍需 `domain` 参数，且该参数不能是公共后缀（`com` / `co.uk` 等），否则
 `?domain=com` 就能一次列走该后缀下的全部条目。

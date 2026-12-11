@@ -50,10 +50,15 @@ if [[ -n "${EXPECTED}" && "${EXPECTED}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   [[ "${EXPECTED}" == "${APP_VERSION}" ]] || fail "tag 是 ${EXPECTED}，但 main.go 的 appVersion 是 ${APP_VERSION}；先把版本号改对再发版"
 fi
 
-# 4. README 里写的「当前版本」只做提示，不阻断（文档滞后不该挡住发布）
-README_VERSION="$(sed -n 's/.*当前版本：\*\*\([0-9][^*]*\)\*\*.*/\1/p' README.md | head -1)"
-if [[ -n "${README_VERSION}" && "${README_VERSION}" != "${APP_VERSION}" ]]; then
-  echo "::warning::README 写着 ${README_VERSION}，与 appVersion ${APP_VERSION} 不一致（不阻断，记得改）"
-fi
+# 4. README 里写的版本号只做提示，不阻断（文档滞后不该挡住发布）
+#    英文版是默认入口（Version: **x.y.z**），中文版是 当前版本：**x.y.z**
+for f in README.md README.zh-CN.md; do
+  [[ -f "${f}" ]] || continue
+  v="$(sed -n -e 's/.*当前版本：\*\*\([0-9][^*]*\)\*\*.*/\1/p' \
+                -e 's/^Version: \*\*\([0-9][^*]*\)\*\*.*/\1/p' "${f}" | head -1)"
+  if [[ -n "${v}" && "${v}" != "${APP_VERSION}" ]]; then
+    echo "::warning::${f} 写着 ${v}，与 appVersion ${APP_VERSION} 不一致（不阻断，记得改）"
+  fi
+done
 
 echo "✅ 版本一致：${APP_VERSION}"

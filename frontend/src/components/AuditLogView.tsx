@@ -3,15 +3,16 @@ import { GetAuditLogs, ClearAuditLogs, GetEnableAuditLog } from '../../wailsjs/g
 import { core } from '../../wailsjs/go/models';
 import { Icon } from './icons';
 import { Dialog, useToast } from './ui';
+import { t as tr } from '../i18n';
 
 const TYPE_CN: Record<string, string> = {
-  AUTH: '认证',
-  VAULT: '密码库',
-  ITEM: '条目',
-  EXTENSION: '插件',
-  SYNC: '同步',
-  EXPORT: '导出',
-  IMPORT: '导入',
+  AUTH: tr("认证"),
+  VAULT: tr("密码库"),
+  ITEM: tr("条目"),
+  EXTENSION: tr("插件"),
+  SYNC: tr("同步"),
+  EXPORT: tr("导出"),
+  IMPORT: tr("导入"),
 };
 
 function pad(n: number) {
@@ -37,7 +38,7 @@ export default function AuditLogView() {
       const data = await GetAuditLogs();
       setLogs(data || []);
     } catch {
-      toast('读取日志失败', 'error');
+      toast(tr("读取日志失败"), 'error');
     }
   };
 
@@ -51,10 +52,10 @@ export default function AuditLogView() {
     try {
       await ClearAuditLogs();
       setConfirmClear(false);
-      toast('已清空操作日志', 'success');
+      toast(tr("已清空操作日志"), 'success');
       await fetchLogs();
     } catch (err) {
-      toast('清空失败：' + String(err), 'error');
+      toast(tr("清空失败：") + String(err), 'error');
     } finally {
       setClearing(false);
     }
@@ -65,18 +66,17 @@ export default function AuditLogView() {
       <div className="page-inner">
         <div className="page-head">
           <div>
-            <h1>操作日志</h1>
+            <h1>{tr("操作日志")}</h1>
             <p className="page-desc">
-              记录认证、密码库与插件访问，最多保留 1000 条。
-              当前状态：<span className={`status-badge ${enabled ? 'ok' : ''}`}>{enabled ? '记录中' : '未开启'}</span>
+              {tr("记录认证、密码库与插件访问，最多保留 1000 条。 当前状态：")}<span className={`status-badge ${enabled ? 'ok' : ''}`}>{enabled ? tr("记录中") : tr("未开启")}</span>
             </p>
           </div>
           <div className="spacer" />
           <button className="btn btn-secondary btn-sm" onClick={fetchLogs}>
-            <Icon name="refresh" size={13} />刷新
+            <Icon name="refresh" size={13} />{tr("刷新")}
           </button>
           <button className="btn btn-ghost btn-sm" onClick={() => setConfirmClear(true)}>
-            <Icon name="trash" size={13} />清空
+            <Icon name="trash" size={13} />{tr("清空")}
           </button>
         </div>
 
@@ -84,20 +84,20 @@ export default function AuditLogView() {
           {logs.length === 0 ? (
             <div className="blocking" style={{ height: 'auto', padding: '48px 16px' }}>
               <div className="blocking-ico"><Icon name="note" size={22} /></div>
-              <h3>暂无日志</h3>
-              <p>{enabled ? '还没有敏感操作记录。' : '在设置中开启「记录敏感操作」后，这里会出现审计记录。'}</p>
+              <h3>{tr("暂无日志")}</h3>
+              <p>{enabled ? tr("还没有敏感操作记录。") : tr("在设置中开启「记录敏感操作」后，这里会出现审计记录。")}</p>
             </div>
           ) : (
             <div style={{ maxHeight: 'calc(100vh - 220px)', overflow: 'auto' }}>
               <table className="table">
                 <thead>
                   <tr>
-                    <th style={{ width: 150 }}>时间</th>
-                    <th style={{ width: 76 }}>模块</th>
-                    <th>操作</th>
-                    <th>对象</th>
-                    <th style={{ width: 80 }}>状态</th>
-                    <th>详情</th>
+                    <th style={{ width: 150 }}>{tr("时间")}</th>
+                    <th style={{ width: 76 }}>{tr("模块")}</th>
+                    <th>{tr("操作")}</th>
+                    <th>{tr("对象")}</th>
+                    <th style={{ width: 80 }}>{tr("状态")}</th>
+                    <th>{tr("详情")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -113,7 +113,7 @@ export default function AuditLogView() {
                         <td className="mono">{log.target || '—'}</td>
                         <td>
                           <span className={`status-badge ${ok ? 'ok' : bad ? 'err' : ''}`}>
-                            {ok ? '成功' : bad ? '失败' : (log.status || '—')}
+                            {ok ? tr("成功") : bad ? tr("失败") : (log.status || '—')}
                           </span>
                         </td>
                         <td style={{ color: log.reason ? 'var(--danger)' : 'var(--text-3)' }}>{log.reason || '—'}</td>
@@ -129,9 +129,9 @@ export default function AuditLogView() {
 
       <Dialog
         open={confirmClear}
-        title="清空全部日志？"
-        description="审计记录将被永久删除，无法恢复。密码库本身不受影响。"
-        confirmText="清空"
+        title={tr("清空全部日志？")}
+        description={tr("审计记录将被永久删除，无法恢复。密码库本身不受影响。")}
+        confirmText={tr("清空")}
         danger
         busy={clearing}
         onCancel={() => setConfirmClear(false)}

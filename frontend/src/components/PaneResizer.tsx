@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t as tr } from '../i18n';
 
 export const LIST_MIN = 268;
 export const LIST_MAX = 620;
@@ -106,13 +107,13 @@ export default function PaneResizer({
       className={`pane-resizer${dragging ? ' dragging' : ''}`}
       role="separator"
       aria-orientation="vertical"
-      aria-label="调整列表栏宽度"
+      aria-label={tr("调整列表栏宽度")}
       aria-valuemin={LIST_MIN}
       aria-valuemax={listWidthMax()}
       aria-valuenow={live}
-      aria-valuetext={`${live} 像素`}
+      aria-valuetext={tr('{n} 像素', { n: live })}
       tabIndex={0}
-      title="拖动调整列表栏宽度 · 双击复位"
+      title={tr("拖动调整列表栏宽度 · 双击复位")}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

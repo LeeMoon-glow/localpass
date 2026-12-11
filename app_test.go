@@ -461,6 +461,48 @@ func TestExtensionPageScriptsAvoidSecureContextOnlyAPIs(t *testing.T) {
 	}
 }
 
+// README 默认英文，且两份文档顶部都能互相切换。
+// 国际用户从仓库首页进来先看到英文；中文用户点一下就到中文版，不用翻到页脚找语言链接。
+func TestReadmeHasLanguageSwitch(t *testing.T) {
+	en, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zh, err := os.ReadFile("README.zh-CN.md")
+	if err != nil {
+		t.Fatalf("缺少中文 README：%v", err)
+	}
+
+	enBody, zhBody := string(en), string(zh)
+	if !strings.Contains(enBody, "README.zh-CN.md") {
+		t.Fatal("README.md 顶部缺少指向中文版的链接")
+	}
+	if !strings.Contains(zhBody, "README.md") {
+		t.Fatal("README.zh-CN.md 顶部缺少指向英文版的链接")
+	}
+	// 切换入口必须在正文之前，翻到页脚就失去意义了
+	enIdx, zhIdx := strings.Index(enBody, "README.zh-CN.md"), strings.Index(zhBody, "README.md")
+	if enIdx > 2000 {
+		t.Fatal("README.md 的语言切换不在头部")
+	}
+	if zhIdx > 2000 {
+		t.Fatal("README.zh-CN.md 的语言切换不在头部")
+	}
+	// 英文版不应整篇还是中文
+	han := func(s string) int {
+		n := 0
+		for _, r := range s {
+			if r >= 0x4e00 && r <= 0x9fa5 {
+				n++
+			}
+		}
+		return n
+	}
+	if han(enBody) > han(zhBody)/4 {
+		t.Fatalf("README.md 中文占比过高（%d 字），像是没翻译", han(enBody))
+	}
+}
+
 // 聚焦账号框也必须弹出填充菜单。
 // 以前只有「账号框所在的 <form> 里有 input[type="password"]」才提示：没有 <form> 的登录框、
 // 手机号输入框（type="tel"）、密码框 type 由脚本设置的页面，点账号框都没反应，账号填不进去。

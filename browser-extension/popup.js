@@ -109,13 +109,15 @@ document.addEventListener('DOMContentLoaded', () => {
     showPaired(tok);
     tokenHint.textContent = '已保存，正在校验…';
     try {
-      const res = await fetch('http://127.0.0.1:4848/api/passwords?domain=example.com', {
-        headers: { 'X-LocalPass-Token': tok }
-      });
-      if (res.ok) tokenHint.textContent = '已保存，令牌有效';
+      // 校验也交给后台：那里走加密通道，弹窗里不再出现带令牌的明文请求
+      const res = await new Promise((resolve) =>
+        chrome.runtime.sendMessage({ type: 'VERIFY_TOKEN' }, (r) => resolve(r || { success: false })));
+      if (res.success) tokenHint.textContent = '已保存，令牌有效';
       else if (res.status === 401) tokenHint.textContent = '已保存，但未通过：令牌不对，或桌面端未解锁';
       else if (res.status === 403) tokenHint.textContent = '已保存，但来源被拒（请从扩展弹窗操作）';
-      else tokenHint.textContent = '已保存（HTTP ' + res.status + '）';
+      else if (res.status === 426 || /bad-enc|加密通道/.test(res.error || '')) {
+        tokenHint.textContent = '已保存，但通信加密不匹配：请更新扩展与其后台脚本后重试';
+      } else tokenHint.textContent = '已保存（' + (res.error || ('HTTP ' + res.status)) + '）';
     } catch {
       tokenHint.textContent = '已保存；桌面端未运行，启动后自动生效';
     }

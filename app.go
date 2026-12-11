@@ -145,7 +145,32 @@ func NewApp() *App {
 	app.server = core.NewLocalServer(app.GetPasswords, app.addPasswordFromExtension, app.auditMgr)
 	app.server.IsUnlockedFunc = app.IsUnlocked
 	app.server.TokenFunc = app.extensionToken
+	// 准入失败主动提示用户：连发的探测会在 core 侧聚合成一条（见 security.go）。
+	app.server.AlertFunc = app.notifyAuthFailure
 	return app
+}
+
+// notifyAuthFailure 把「有请求被拒」变成用户看得见的提醒。
+//
+// 两条通道：
+//   - security:alert 事件 → 界面 toast + 顶部告警条（含来源、Origin、UA、次数）；
+//   - 系统通知 → 窗口最小化/在后台时也能看到（macOS 需用户授权，未授权时静默失败）。
+//
+// 只在 GUI 模式有 wails ctx；服务模式没有界面，靠 core 的审计日志与 service.log 留痕。
+func (a *App) notifyAuthFailure(sum core.AuthFailureSummary) {
+	ctx := a.ctx
+	if ctx == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+
+	wailsRuntime.EventsEmit(ctx, "security:alert", sum)
+	_ = wailsRuntime.SendNotification(ctx, wailsRuntime.NotificationOptions{
+		ID:    "localpass-auth-failure",
+		Title: "LocalPass：检测到未授权访问",
+		Body: fmt.Sprintf("%d 次本地接口请求被拒绝（%s）。如非本人操作，请立即更换扩展配对令牌。",
+			sum.Count, sum.Reason),
+	})
 }
 
 // newExtensionToken 生成扩展访问令牌（24 字节随机数的十六进制）。

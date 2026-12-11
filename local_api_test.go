@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +30,13 @@ func TestLocalAPIPasswordsRequiresDomain(t *testing.T) {
 	base := "http://" + app.server.Addr() + "/api/passwords"
 	client := &http.Client{Timeout: 3 * time.Second}
 
+	var callSeq byte
+	// 数据接口现在只有密文可用：明文请求会被 426 挡住，所以测试也要走加密通道
+	ch, err := core.NewChannel(app.extensionToken())
+	if err != nil {
+		t.Fatalf("构造加密通道失败: %v", err)
+	}
+
 	get := func(url string, headers map[string]string) (int, []core.PasswordItem) {
 		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {
@@ -35,12 +45,33 @@ func TestLocalAPIPasswordsRequiresDomain(t *testing.T) {
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
+		// 只有带令牌的请求才需要加密头；其余测量的是准入拒绝，先让它被 401/403 拦住
+		var reqNonce []byte
+		if _, ok := headers["X-LocalPass-Token"]; ok {
+			// 每个请求换一个 nonce：服务端有防重放，重复用会被 400
+			callSeq++
+			reqNonce = make([]byte, 12)
+			copy(reqNonce, []byte("nonce-000000"))
+			reqNonce[11] = byte(callSeq)
+			req.Header.Set("X-LP-Enc", "v1")
+			req.Header.Set("X-LP-Nonce", base64.RawURLEncoding.EncodeToString(reqNonce))
+			req.Header.Set("X-LP-Ts", strconv.FormatInt(time.Now().Unix(), 10))
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("请求失败 %s: %v", url, err)
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(resp.Body)
+		if resp.Header.Get("X-LP-Enc") != "" && len(body) > 0 {
+			sealed, derr := base64.RawURLEncoding.DecodeString(strings.TrimSpace(string(body)))
+			if derr == nil {
+				resNonce, _ := base64.RawURLEncoding.DecodeString(resp.Header.Get("X-LP-Nonce"))
+				if plain, oerr := ch.OpenResponse(reqNonce, resNonce, sealed); oerr == nil {
+					body = plain
+				}
+			}
+		}
 		var items []core.PasswordItem
 		_ = json.Unmarshal(body, &items)
 		return resp.StatusCode, items
