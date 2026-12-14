@@ -1,4 +1,10 @@
-package main
+// Package autostart 注册/移除「登录时以服务模式启动」的自启项。
+//
+// 三个平台都用用户级方式，不需要管理员权限：
+//   - macOS  ~/Library/LaunchAgents/cn.localpass.agent.plist（launchd）
+//   - Windows HKCU\...\CurrentVersion\Run
+//   - Linux  ~/.config/autostart/localpass-agent.desktop（XDG autostart）
+package autostart
 
 import (
 	"fmt"
@@ -24,7 +30,7 @@ const (
 	winRunValueName = "LocalPass"
 )
 
-func autoStartSupported() bool {
+func Supported() bool {
 	switch runtime.GOOS {
 	case "darwin", "windows", "linux":
 		return true
@@ -32,11 +38,11 @@ func autoStartSupported() bool {
 	return false
 }
 
-// applyAutoStart 注册或移除开机自启项。enable=false 时忽略「本来就不存在」的错误。
+// Apply 注册或移除开机自启项。enable=false 时忽略「本来就不存在」的错误。
 //
 // startNow 为 true 时（macOS）额外用 launchctl bootstrap 立即拉起服务；
 // 若本进程正占着 4848（GUI 已解锁），调用方应传 false —— 否则新进程抢不到端口只会白起一次。
-func applyAutoStart(enable bool, exe string, args []string, startNow bool) error {
+func Apply(enable bool, exe string, args []string, startNow bool) error {
 	switch runtime.GOOS {
 	case "darwin":
 		return applyLaunchAgent(enable, exe, args, startNow)

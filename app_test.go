@@ -1,11 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"encoding/json"
+
+	"net/http"
+
+	"net/http/httptest"
 
 	"localpass/core"
 )
@@ -547,4 +555,80 @@ func TestExtensionOffersFillOnUsernameField(t *testing.T) {
 	if !strings.Contains(body, "if (isTextField(trigger)) userInp = trigger;") {
 		t.Fatal("从账号框触发填充时没有填充当前账号框")
 	}
+}
+
+// 托盘图标就是应用图标本身：macOS/Linux 用 64×64 的 PNG 派生版，Windows 用现成的 .ico。
+// 这条断言盯的是 go:embed 路径（放在 main 包里），能挡住「路径写错导致图标为空」
+// 和「把 PNG 传给 Windows」这类问题。选择逻辑在 internal/tray 里单独测。
+func TestTrayIconsEmbedded(t *testing.T) {
+	png := trayIconPNG
+	if len(png) < 24 || !bytes.Equal(png[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+		t.Fatalf("macOS 托盘图标不是有效 PNG（%d 字节）", len(png))
+	}
+	// PNG 的 IHDR 紧跟在 8 字节签名 + 4 字节长度 + 4 字节类型之后
+	w := binary.BigEndian.Uint32(png[16:20])
+	h := binary.BigEndian.Uint32(png[20:24])
+	if w != 64 || h != 64 {
+		t.Fatalf("托盘 PNG 应为 64×64，实际 %d×%d", w, h)
+	}
+
+	ico := trayIconICO
+	if len(ico) < 6 || ico[0] != 0 || ico[1] != 0 || ico[2] != 1 || ico[3] != 0 {
+		t.Fatalf("Windows 托盘图标不是 ICO（%d 字节）", len(ico))
+	}
+	if bytes.Equal(png, ico) {
+		t.Fatal("两个平台不应拿到同一份图标字节")
+	}
+}
+
+// ---- 更新检查（App 层） ----
+
+func TestMarkNotifiedOnlyOncePerVersion(t *testing.T) {
+	updateMu.Lock()
+	lastNotifiedVer = ""
+	updateMu.Unlock()
+
+	if !markNotified("2.2.1") {
+		t.Fatal("首次发现新版本应提醒")
+	}
+	if markNotified("2.2.1") {
+		t.Fatal("同一版本不该重复提醒")
+	}
+	if !markNotified("2.2.2") {
+		t.Fatal("更新的版本应再提醒一次")
+	}
+	if markNotified("") {
+		t.Fatal("空版本号不该提醒")
+	}
+}
+
+func TestDownloadUpdateRequiresNewVersion(t *testing.T) {
+	// 假 GitHub：最新版本与本机相同
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v2.2.0", "html_url": "https://x"})
+	}))
+	defer srv.Close()
+
+	a := &App{updater: core.NewUpdateChecker("2.2.0")}
+	a.updater.BaseURL = srv.URL
+	if _, err := a.DownloadUpdate(); err == nil || !strings.Contains(err.Error(), "最新版本") {
+		t.Fatalf("没有新版本时应直接拒绝下载，实际 %v", err)
+	}
+}
+
+func TestDownloadUpdateSurfacesCheckError(t *testing.T) {
+	a := &App{updater: core.NewUpdateChecker("2.2.0")}
+	a.updater.BaseURL = "http://127.0.0.1:1" // 必然连不上
+	_, err := a.DownloadUpdate()
+	if err == nil || !strings.Contains(err.Error(), "检查更新失败") {
+		t.Fatalf("查询失败时应带回原因，而不是「已是最新版本」：%v", err)
+	}
+}
+
+func TestStartUpdateCheckRespectsEnv(t *testing.T) {
+	t.Setenv("LOCALPASS_NO_UPDATE_CHECK", "1")
+	a := &App{updater: core.NewUpdateChecker("2.2.0")}
+	a.updater.BaseURL = "http://127.0.0.1:1"
+	// 关闭时不应启动 goroutine，也不该 panic（ctx 为 nil）
+	a.startUpdateCheck()
 }

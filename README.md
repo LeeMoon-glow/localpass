@@ -15,7 +15,7 @@ Every credential is encrypted with **Argon2id (128 MiB) + AES-256-GCM** and stay
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-Version: **2.2.0**
+Version: **2.3.0**
 
 ---
 
@@ -78,6 +78,12 @@ Version: **2.2.0**
 - Import: CSV from Chrome / Edge / Firefox / Bitwarden / 1Password, plus encrypted ZIP / 7z archives
 - Export: standard CSV; the desktop app can extract the extension and open its folder in one click
 
+**Updates**
+
+- Checks GitHub Releases in the background (once, ~8 s after launch) and tells you when a newer version exists: in-app toast, a dot on the Settings entry, and a macOS/Windows system notification
+- Settings → Software update shows current/latest version, release date and the release notes; “Download & install” fetches the installer for your platform, verifies it against the release’s `SHA256SUMS`, then opens it — installation itself stays in your hands
+- Only `api.github.com` is contacted; no device ID, no telemetry. Set `LOCALPASS_NO_UPDATE_CHECK=1` to turn it off entirely
+
 **Run modes**
 
 - App mode / **background service mode** (no window, no WebView, about 40 MB resident)
@@ -126,10 +132,10 @@ wails build
 ./scripts/package-linux.sh                 # build + deb inside an ubuntu 22.04 container
 
 # Version consistency check (main.go ↔ extension manifest ↔ tag)
-./scripts/check-version.sh v2.2.0
+./scripts/check-version.sh v2.3.0
 ```
 
-Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.md). There are two pipelines: `ci.yml` checks formatting, tests, version consistency and build smoke tests on `main` and pull requests; `release.yml` runs on a tag and produces installers for the three platforms plus the extension zip and `SHA256SUMS`, then creates the Release and attaches the assets (`git tag v2.2.0 && git push origin v2.2.0`).
+Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.md). There are two pipelines: `ci.yml` checks formatting, tests, version consistency and build smoke tests on `main` and pull requests; `release.yml` runs on a tag and produces installers for the three platforms plus the extension zip and `SHA256SUMS`, then creates the Release and attaches the assets (`git tag v2.3.0 && git push origin v2.3.0`).
 
 ---
 
@@ -148,7 +154,7 @@ Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.
 2. `chrome://extensions` → enable “Developer mode” → “Load unpacked” → pick that folder
 3. Back in the app, click **Copy to clipboard** (the full token only leaves through here; the UI shows `first4…last4`)
 4. Open the extension popup → paste the token → save
-5. Make sure the version on the `chrome://extensions` card matches the desktop app (currently `2.2.0`); if not, you loaded an old copy — reload it or remove the extra copy
+5. Make sure the version on the `chrome://extensions` card matches the desktop app (currently `2.3.0`); if not, you loaded an old copy — reload it or remove the extra copy
 
 > The clipboard is cleared 60 seconds later (only if it still holds the token). Regenerating the token invalidates the old one immediately and the extension must be re-paired.
 
@@ -195,9 +201,13 @@ Logs: `~/.localpass/service.log`. See [docs/PROJECT.md](docs/PROJECT.md) for the
 ├── main.go                 # Entry: CLI parsing, window, service-mode dispatch
 ├── app.go                  # All Go methods exposed to the frontend (Wails Bind)
 ├── service.go              # Service mode: local HTTP API wiring
-├── uiwatchdog.go           # WebKit hang detection (writes ui-hang.log and restarts the UI)
-├── autostart.go            # Launch at login (LaunchAgent / startup item)
-├── tray.go                 # System tray (menu-bar icon + menu)
+├── service_switch.go       # Switching between app mode and background service
+├── updater_app.go          # Update check / installer download (Wails-bound entry points)
+├── internal/               # Self-contained subsystems, kept out of package main
+│   ├── autostart/          #   Launch at login (LaunchAgent / registry / XDG)
+│   ├── svcproc/            #   Service process: probe, terminate, spawn (unix + windows)
+│   ├── tray/               #   System tray (icon + menu) behind a 3-method Host interface
+│   └── uiwatchdog/         #   WebKit hang detection (ui-hang.log + restart)
 ├── core/                   # Core: crypto, storage, merge, audit, TOTP, Passkey, local API
 │   ├── crypto.go           #   Argon2id + AES-256-GCM
 │   ├── envelope.go         #   Envelope encryption (hv=2)
@@ -215,6 +225,8 @@ Logs: `~/.localpass/service.log`. See [docs/PROJECT.md](docs/PROJECT.md) for the
 ├── docs/                   # PROJECT / PACKAGING / screenshots
 └── .github/workflows/      # ci.yml (PR checks) + release.yml (tag → build → release)
 ```
+
+Test files in the repo root are grouped by theme: `app_test.go` (App-level units), `vault_flow_test.go` (envelope / KDF / tombstones), `sync_flow_test.go` (WebDAV sync), `service_flow_test.go` (CLI, service switching, local API).
 
 ---
 
@@ -255,6 +267,7 @@ cd frontend && npm run build # tsc type check + vite build
 - The tray icon is icon + three menu entries (show window / lock / quit) with no live status text; with “stay in background” off, closing the window quits
 - Automatic unlock in service mode relies on the keychain already holding the key (unlock once in the UI with “remember” enabled)
 - Vault format `hv=2`: after upgrading, **older clients cannot read it** — upgrade every device together
+- Updates are never installed silently: the verified installer is downloaded and opened, and you finish the install (macOS drag to Applications / Windows NSIS / Linux `dpkg -i`)
 - Non-standard login buttons on LAN admin panels (e.g. routers) are covered for `div` / `img` shapes; if saving still fails, use “Diagnose this page” in the popup
 - If a new device already had its own vault, it is a different vault from the one in the cloud: go to Cloud sync → Connect cloud vault and enter the cloud vault’s master password or recovery code to merge them
 

@@ -15,6 +15,7 @@ import {
   TriggerManualSync,
   IsWindowActive,
 } from '../wailsjs/go/main/App';
+import type { core } from '../wailsjs/go/models';
 import Sidebar, { type SidebarCounts } from './components/Sidebar';
 import LibraryView from './components/LibraryView';
 import BrandMark from './components/BrandMark';
@@ -117,6 +118,19 @@ function Shell() {
   const [syncLabel, setSyncLabel] = useState(tr("已同步"));
 
   const [secAlert, setSecAlert] = useState<SecurityAlert | null>(null);
+  // 有新版本：只在侧栏设置入口上点一个标记，真正的下载入口在设置页。
+  const [updateVer, setUpdateVer] = useState<string>('');
+
+  // 更新检查在 Go 侧启动后延迟执行（见 updater_app.go），发现新版本才发这个事件。
+  // 这里只做提示，不打扰当前操作：toast + 设置入口的小圆点。
+  useEffect(() => {
+    const off = EventsOn('update:available', (payload: core.UpdateInfo) => {
+      if (!payload?.latest) return;
+      setUpdateVer(payload.latest);
+      toast(tr('新版本 {v} 可用 · 到设置里下载', { v: payload.latest }), 'info');
+    });
+    return () => { if (typeof off === 'function') off(); };
+  }, [toast]);
 
   // 有请求被拒 → 顶部告警条 + toast。事件来自 app.go 的 notifyAuthFailure，
   // 连发的探测已在 Go 侧聚合成一条，这里不会刷屏。
@@ -471,6 +485,7 @@ function Shell() {
         onSync={manualSync}
         syncing={syncing}
         syncLabel={syncLabel}
+        updateAvailable={!!updateVer}
       />
 
       {isLibrary ? (

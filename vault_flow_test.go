@@ -1,6 +1,10 @@
+// 信封加密（hv=2）、KDF 参数升级与墓碑语义的流程测试。
+
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +15,7 @@ import (
 	"localpass/core"
 )
 
+// ---- 来自 envelope_flow_test.go ----
 // newEnvelopeApp 在独立 HOME 下造一个 App（不启动窗口，本地服务绑随机端口，避免测试互相抢 4848）。
 func newEnvelopeApp(t *testing.T) *App {
 	t.Helper()
@@ -498,5 +503,343 @@ func TestSyncDoesNotAdoptForeignSlots(t *testing.T) {
 	appA.Lock()
 	if err := appA.UnlockVault("pass-aaa"); err != nil {
 		t.Fatalf("重新解锁失败: %v", err)
+	}
+}
+
+// ---- 来自 kdf_upgrade_test.go ----
+// 造一份「2.0.4 参数（t=1、64 MiB）」的 v2 密码库，用来验证解锁时的就地升级。
+func writeLegacyKDFVault(t *testing.T, path, password string) {
+	t.Helper()
+
+	dek := make([]byte, 32)
+	salt := make([]byte, 16)
+	if _, err := rand.Read(dek); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rand.Read(salt); err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := core.Encrypt(core.DeriveKeyWith(password, salt, core.LegacyKDFParams), dek)
+	if err != nil {
+		t.Fatalf("包裹 DEK 失败: %v", err)
+	}
+	hdr := &core.EnvelopeHeader{
+		HeaderVersion: core.EnvelopeHeaderVersionV2,
+		Schema:        core.CurrentSchema,
+		Enc:           core.EncName,
+		VaultID:       "11111111-2222-3333-4444-555555555555",
+		Created:       time.Now().UnixMilli(),
+		Slots: []core.KeySlot{{
+			Type:    core.SlotPassword,
+			KDF:     core.LegacyKDFName,
+			Salt:    base64.StdEncoding.EncodeToString(salt),
+			Wrapped: base64.StdEncoding.EncodeToString(wrapped),
+			Ts:      1,
+		}},
+	}
+	vault := core.NewEmptyVault()
+	vault.Items = append(vault.Items, core.PasswordItem{
+		ID: "keep-me", Type: "password", Title: "老库条目", URL: "https://example.com",
+		Username: "alice", Password: "pw",
+	})
+	plain, err := json.Marshal(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := core.EncodeEnvelopeV2(hdr, dek, plain)
+	if err != nil {
+		t.Fatalf("打包失败: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 用主密码解锁老库时，应把密码槽从 t=1/64MiB 就地升到 t=3/128MiB：
+// 数据不动、DEK 不变、主密码照旧可用，并且升级前留了备份。
+func TestUnlockUpgradesLegacyKDFParams(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app := NewApp()
+	app.setListenAddr("127.0.0.1:0") // 别抢真机上的 4848
+	app.server.Stop()
+
+	writeLegacyKDFVault(t, app.vaultPath, "old-master-pw")
+	before, err := os.ReadFile(app.vaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdrBefore, _, err := core.PeekEnvelopeHeader(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdrBefore.Slots[0].KDF != core.LegacyKDFName {
+		t.Fatalf("前置条件不满足，槽参数应为旧值，实际 %q", hdrBefore.Slots[0].KDF)
+	}
+
+	if err := app.UnlockVault("old-master-pw"); err != nil {
+		t.Fatalf("老库解锁失败: %v", err)
+	}
+
+	items, err := app.GetPasswords()
+	if err != nil {
+		t.Fatalf("读取条目失败: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "keep-me" {
+		t.Fatalf("升级不应改动数据，实际 %d 条", len(items))
+	}
+	if !app.VerifyMasterPassword("old-master-pw") {
+		t.Fatal("升级后主密码必须仍然有效")
+	}
+
+	after, err := os.ReadFile(app.vaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdrAfter, _, err := core.PeekEnvelopeHeader(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hdrAfter.Slots[0].KDF; got != core.KDFName {
+		t.Fatalf("解锁后槽参数应升级为 %q，实际 %q", core.KDFName, got)
+	}
+	if hdrAfter.VaultID != hdrBefore.VaultID {
+		t.Fatal("升级不应改变库标识")
+	}
+
+	// 升级前要留一份可回退的备份
+	backups, _ := filepath.Glob(app.vaultPath + ".bak.kdf-*")
+	if len(backups) == 0 {
+		t.Fatal("升级前应留下 .bak.kdf-* 备份")
+	}
+	restored, err := os.ReadFile(backups[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.OpenVaultKey(restored, "old-master-pw"); err != nil {
+		t.Fatalf("备份文件应仍可用原主密码打开: %v", err)
+	}
+}
+
+// 新库直接用当前参数，不该触发升级流程（也就不该产生备份文件）。
+func TestNewVaultUsesCurrentKDFWithoutBackup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app := NewApp()
+	app.setListenAddr("127.0.0.1:0")
+	app.server.Stop()
+
+	if err := app.InitVault("brand-new-pw"); err != nil {
+		t.Fatalf("建库失败: %v", err)
+	}
+	if !app.vaultKey.KDFUpToDate() {
+		t.Fatal("新库应使用当前 KDF 参数")
+	}
+	if backups, _ := filepath.Glob(app.vaultPath + ".bak.kdf-*"); len(backups) != 0 {
+		t.Fatalf("新库不该产生 KDF 备份，实际 %v", backups)
+	}
+
+	app.Lock()
+	if err := app.UnlockVault("brand-new-pw"); err != nil {
+		t.Fatalf("重新解锁失败: %v", err)
+	}
+	if backups, _ := filepath.Glob(app.vaultPath + ".bak.kdf-*"); len(backups) != 0 {
+		t.Fatalf("已是最新参数时不该再备份，实际 %v", backups)
+	}
+}
+
+// ---- 来自 trash_twin_test.go ----
+// 删除之后再保存同一份凭据（浏览器扩展自动保存 / CSV 导入）不能造副本：
+// 否则「回收站里留着旧墓碑 + 全部项目里冒出新条目」，用户看到的就是
+// 「已经删掉的条目又出现在全部项目里」。应当复活旧条目并合并新数据。
+func TestResaveAfterDeleteRevivesTombstone(t *testing.T) {
+	app := newUnlockedApp(t, nil)
+	addItem(t, app, "https://revive.example.com", "carol", "old-pw")
+
+	live, err := app.GetPasswords()
+	if err != nil || len(live) != 1 {
+		t.Fatalf("初始应有 1 条: %v %d", err, len(live))
+	}
+	id := live[0].ID
+	if err := app.DeletePassword(id); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+
+	// 扩展再次保存（不带 ID，等于「这条凭据又在站点上用了一次」）
+	if err := app.AddPassword(core.PasswordItem{
+		Type: "password", Title: "Revive", URL: "https://revive.example.com", Username: "carol", Password: "new-pw",
+	}); err != nil {
+		t.Fatalf("再次保存失败: %v", err)
+	}
+
+	live2, _ := app.GetPasswords()
+	dead, _ := app.GetDeletedItems()
+	if len(live2) != 1 {
+		t.Fatalf("应只有 1 条存活条目，实际 %d 条（说明造了副本）", len(live2))
+	}
+	if len(dead) != 0 {
+		t.Fatalf("回收站应为空（旧条目已复活），实际 %d 条", len(dead))
+	}
+	if live2[0].ID != id {
+		t.Fatalf("应复活原条目（ID 保持不变），实际 %s → %s", id[:8], live2[0].ID[:8])
+	}
+	if live2[0].Password != "new-pw" {
+		t.Fatalf("复活时应合并新凭据，实际密码 %q", live2[0].Password)
+	}
+	if live2[0].DeletedAt != nil {
+		t.Fatal("复活后不应再带删除标记")
+	}
+}
+
+// 导入同样的凭据也要走复活路径，不能生成重复条目。
+func TestImportRevivesTombstone(t *testing.T) {
+	app := newUnlockedApp(t, nil)
+	addItem(t, app, "https://csv.example.com", "dave", "pw1")
+
+	live, _ := app.GetPasswords()
+	if err := app.DeletePassword(live[0].ID); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+
+	csv := "title,url,username,password\nCSV,https://csv.example.com,dave,pw2\n"
+	if _, err := app.ImportCSV(csv); err != nil {
+		t.Fatalf("导入失败: %v", err)
+	}
+
+	live2, _ := app.GetPasswords()
+	dead, _ := app.GetDeletedItems()
+	if len(live2) != 1 || len(dead) != 0 {
+		t.Fatalf("导入应复活旧条目：存活 %d 条、回收站 %d 条", len(live2), len(dead))
+	}
+	if live2[0].Password != "pw2" {
+		t.Fatalf("应采用导入的密码，实际 %q", live2[0].Password)
+	}
+}
+
+// 列表页一次拿到的两份数据必须来自同一份快照：
+// 同一条目不能既在「全部项目」里、又在「回收站」里。
+func TestGetLibrarySnapshotPartitions(t *testing.T) {
+	app := newUnlockedApp(t, nil)
+	addItem(t, app, "https://keep.example.com", "alice", "pw1")
+	addItem(t, app, "https://gone.example.com", "bob", "pw2")
+
+	live, _ := app.GetPasswords()
+	for _, it := range live {
+		if it.Username == "bob" {
+			if err := app.DeletePassword(it.ID); err != nil {
+				t.Fatalf("删除失败: %v", err)
+			}
+		}
+	}
+
+	snap, err := app.GetLibrary()
+	if err != nil {
+		t.Fatalf("读取快照失败: %v", err)
+	}
+	if len(snap.Items) != 1 || len(snap.Deleted) != 1 {
+		t.Fatalf("快照应有 1 条存活、1 条回收站，实际 %d / %d", len(snap.Items), len(snap.Deleted))
+	}
+	if snap.Items[0].ID == snap.Deleted[0].ID {
+		t.Fatal("同一条目不能同时出现在两份列表里")
+	}
+	if len(snap.TwinIDs) != 0 {
+		t.Fatalf("没有副本时不该报告 twin：%v", snap.TwinIDs)
+	}
+}
+
+// 历史遗留副本（旧版本已经删出来的重复条目）要被标记出来，界面才能提示用户。
+func TestGetLibraryReportsLegacyTwin(t *testing.T) {
+	app := newUnlockedApp(t, nil)
+	addItem(t, app, "https://dup.example.com", "erin", "pw1")
+
+	app.mu.RLock()
+	id := app.vault.VisibleItems()[0].ID
+	app.mu.RUnlock()
+	if err := app.DeletePassword(id); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+
+	// 绕过复活逻辑直接塞一条同身份的存活条目，模拟旧版本留下的副本
+	app.mu.Lock()
+	app.vault.ApplyCreate(core.PasswordItem{
+		Type: "password", Title: "dup", URL: "https://dup.example.com", Username: "erin",
+		Password: "pw1", CreatedAt: time.Now().UnixMilli(),
+	}, core.SourceImport, "test-device", time.Now().UnixMilli())
+	app.mu.Unlock()
+
+	snap, err := app.GetLibrary()
+	if err != nil {
+		t.Fatalf("读取快照失败: %v", err)
+	}
+	if len(snap.Items) != 1 || len(snap.Deleted) != 1 {
+		t.Fatalf("构造失败：存活 %d 条、回收站 %d 条", len(snap.Items), len(snap.Deleted))
+	}
+	if len(snap.TwinIDs) != 1 || snap.TwinIDs[0] != snap.Deleted[0].ID {
+		t.Fatalf("应标记出回收站里的副本，实际 %v", snap.TwinIDs)
+	}
+}
+
+// 扩展带着原 ID 回来（更新已知条目）时，也要复活回收站里的那条，而不是新造一条。
+func TestResaveWithSameIDRevivesTombstone(t *testing.T) {
+	app := newUnlockedApp(t, nil)
+	addItem(t, app, "https://byid.example.com", "henry", "pw1")
+
+	live, _ := app.GetPasswords()
+	id := live[0].ID
+	if err := app.DeletePassword(id); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+
+	if err := app.AddPassword(core.PasswordItem{
+		ID: id, Type: "password", Title: "byid", URL: "https://byid.example.com", Username: "henry", Password: "pw2",
+	}); err != nil {
+		t.Fatalf("再次保存失败: %v", err)
+	}
+
+	live2, _ := app.GetPasswords()
+	dead, _ := app.GetDeletedItems()
+	if len(live2) != 1 || len(dead) != 0 || live2[0].ID != id {
+		t.Fatalf("应复活原条目：存活 %d 条、回收站 %d 条", len(live2), len(dead))
+	}
+	if live2[0].Password != "pw2" {
+		t.Fatalf("应采用新密码，实际 %q", live2[0].Password)
+	}
+}
+
+// 已有历史副本（回收站一条 + 全部项目一条）时，带原 ID 的保存不能直接报错，
+// 而要合并到活条目上 —— 否则扩展保存会失败并进重试队列。
+func TestResaveWithDupTwinMergesIntoLive(t *testing.T) {
+	app := newUnlockedApp(t, nil)
+	addItem(t, app, "https://twin.example.com", "ivan", "pw1")
+
+	app.mu.RLock()
+	id := app.vault.VisibleItems()[0].ID
+	app.mu.RUnlock()
+	if err := app.DeletePassword(id); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+
+	// 造一条遗留副本（旧版本会这样：删除后又新建了一条同身份条目）
+	app.mu.Lock()
+	app.vault.ApplyCreate(core.PasswordItem{
+		Type: "password", Title: "twin", URL: "https://twin.example.com", Username: "ivan",
+		Password: "pw1", CreatedAt: time.Now().UnixMilli(),
+	}, core.SourceImport, "test-device", time.Now().UnixMilli())
+	app.mu.Unlock()
+
+	if err := app.AddPassword(core.PasswordItem{
+		ID: id, Type: "password", Title: "twin", URL: "https://twin.example.com", Username: "ivan", Password: "pw3",
+	}); err != nil {
+		t.Fatalf("带 ID 的保存不应失败: %v", err)
+	}
+
+	live, _ := app.GetPasswords()
+	dead, _ := app.GetDeletedItems()
+	if len(live) != 1 || len(dead) != 1 {
+		t.Fatalf("应保持 1 条存活、1 条墓碑，实际 %d / %d", len(live), len(dead))
+	}
+	if live[0].Password != "pw3" {
+		t.Fatalf("新密码应合并到活条目上，实际 %q", live[0].Password)
 	}
 }

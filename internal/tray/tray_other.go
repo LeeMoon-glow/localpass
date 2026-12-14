@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package main
+package tray
 
 // runOnMainThread 在非 macOS 平台上直接执行：
 // Windows 的托盘实现在自己的 goroutine 里跑消息循环，

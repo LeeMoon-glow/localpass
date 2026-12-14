@@ -1,4 +1,8 @@
-package main
+// Package uiwatchdog 处理 macOS 上「界面卡死但进程还活着」的自救。
+//
+// 成因在 WebKit 内部（DisplayLink 锁序竞争），应用改不了，唯一出路是重启进程，
+// 所以这里只做「检测 + 自救」。仅 darwin 需要，其余平台调 Start 也安全。
+package uiwatchdog
 
 import (
 	"context"
@@ -28,15 +32,15 @@ const (
 	uiHangThreshold = 2               // 连续几次超时判定为卡死
 )
 
-// uiHangDetector 连续观察探测结果，判定主线程是否真的卡死。
+// hangDetector 连续观察探测结果，判定主线程是否真的卡死。
 // 单独拆出来是为了可测：一次超时可能只是瞬时繁忙，必须连续多次才动手。
-type uiHangDetector struct {
+type hangDetector struct {
 	threshold int
 	misses    int
 }
 
 // observe 传入一次探测结果，返回是否已判定为卡死。
-func (d *uiHangDetector) observe(healthy bool) bool {
+func (d *hangDetector) observe(healthy bool) bool {
 	if healthy {
 		d.misses = 0
 		return false
@@ -50,22 +54,21 @@ func (d *uiHangDetector) observe(healthy bool) bool {
 // 判定卡死后：写一条日志（~/.localpass/ui-hang.log），然后重启自身。
 // 数据不会丢：所有写入都是即时落盘的。
 // 设 LOCALPASS_NO_UI_WATCHDOG=1 可关闭（调试用）。
-func (a *App) startUIWatchdog() {
-	if a.ctx == nil || os.Getenv("LOCALPASS_NO_UI_WATCHDOG") != "" {
+// Start 启动主线程看门狗。logDir 用于写卡死日志（一般为 ~/.localpass）。
+// 设 LOCALPASS_NO_UI_WATCHDOG=1 可关闭（调试用）。
+func Start(ctx context.Context, logDir string) {
+	if ctx == nil || os.Getenv("LOCALPASS_NO_UI_WATCHDOG") != "" {
 		return
 	}
 	go func() {
-		d := &uiHangDetector{threshold: uiHangThreshold}
+		d := &hangDetector{threshold: uiHangThreshold}
 		for {
 			time.Sleep(uiProbeInterval)
-			if a.ctx == nil {
-				return
-			}
-			if !d.observe(probeMainThread(a.ctx)) {
+			if !d.observe(probeMainThread(ctx)) {
 				continue
 			}
-			a.logUIHang()
-			a.restartSelf()
+			logHang(logDir)
+			restartSelf()
 			return
 		}
 	}()
@@ -91,8 +94,8 @@ func probeMainThread(ctx context.Context) bool {
 }
 
 // logUIHang 记录卡死事件，便于事后确认（同时给出重启动作，用户不必猜）。
-func (a *App) logUIHang() {
-	path := filepath.Join(a.appDir, "ui-hang.log")
+func logHang(logDir string) {
+	path := filepath.Join(logDir, "ui-hang.log")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
@@ -108,7 +111,7 @@ func (a *App) logUIHang() {
 // 旧进程还持着 Wails 的单实例锁，新实例启动时会被判定为「第二实例」而退出，
 // 随后旧进程也退出 —— 结果是应用彻底消失。所以留一个守护脚本，
 // 等本进程完全退出（锁释放）后再拉起。
-func (a *App) restartSelf() {
+func restartSelf() {
 	exe, err := os.Executable()
 	if err != nil {
 		return

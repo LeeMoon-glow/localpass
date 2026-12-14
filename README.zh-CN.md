@@ -15,7 +15,7 @@
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-当前版本：**2.2.0**
+当前版本：**2.3.0**
 
 ---
 
@@ -78,6 +78,12 @@
 - 导入：Chrome / Edge / Firefox / Bitwarden / 1Password 的 CSV，以及 ZIP / 7z 加密压缩包
 - 导出：标准 CSV；浏览器扩展可一键「提取并打开插件目录」
 
+**更新**
+
+- 启动后台检查 GitHub Releases（延迟约 8 秒执行一次），发现新版本会提醒：界面 toast、设置入口上的小圆点，以及 macOS / Windows 系统通知
+- 设置 → 软件更新 显示当前/最新版本、发布时间与发布说明；「下载并安装」会按平台取安装包、用同一次发布里的 `SHA256SUMS` 校验，然后打开它——是否安装仍由你决定
+- 只访问 `api.github.com`，不携带设备标识，也不做任何统计；设 `LOCALPASS_NO_UPDATE_CHECK=1` 可彻底关闭
+
 **运行方式**
 
 - 界面模式 / **后台服务模式**（无窗口，不加载 WebView，常驻约 40 MB）
@@ -126,12 +132,12 @@ wails build
 ./scripts/package-linux.sh                 # ubuntu 22.04 容器内编译 + deb
 
 # 版本号自检（main.go ↔ 扩展 manifest ↔ tag）
-./scripts/check-version.sh v2.2.0
+./scripts/check-version.sh v2.3.0
 ```
 
 签名、公证、CI 细节见 [docs/PACKAGING.md](docs/PACKAGING.md)。CI 是两条线：`ci.yml` 管主干/PR 的
 格式、单测、版本一致性与构建冒烟；`release.yml` 在打 tag 后自动出三平台安装包 + 扩展 zip + `SHA256SUMS`，
-建 Release 并把资产挂上去（`git tag v2.2.0 && git push origin v2.2.0`）。
+建 Release 并把资产挂上去（`git tag v2.3.0 && git push origin v2.3.0`）。
 
 ---
 
@@ -150,7 +156,7 @@ wails build
 2. `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选该目录
 3. 回桌面端点 **复制到剪贴板**（完整令牌只经此出口；界面只显示 `前4…后4`）
 4. 打开扩展弹窗 → 粘贴令牌 → 保存
-5. 确认 `chrome://extensions` 卡片上的版本与桌面端一致（当前 `2.2.0`）；不一致说明加载的是旧副本，点刷新，或移除多余副本
+5. 确认 `chrome://extensions` 卡片上的版本与桌面端一致（当前 `2.3.0`）；不一致说明加载的是旧副本，点刷新，或移除多余副本
 
 > 令牌 60 秒后从剪贴板自动清空（仅在内容仍是该令牌时）。重新生成令牌后旧令牌立即失效，扩展需重新配对。
 
@@ -197,9 +203,13 @@ LocalPass --help                    # 全部参数
 ├── main.go                 # 入口：CLI 解析、窗口、服务模式分派
 ├── app.go                  # 全部对外 Go 方法（Wails Bind）
 ├── service.go              # 服务模式：本地 HTTP API 装配
-├── uiwatchdog.go           # WebKit 卡死检测（连续超时写 ui-hang.log 并重启界面）
-├── autostart.go            # 开机自启（LaunchAgent / 启动项）
-├── tray.go                 # 系统托盘（状态栏图标 + 菜单）
+├── service_switch.go       # 界面模式 ↔ 后台服务模式切换
+├── updater_app.go          # 更新检查与安装包下载（Wails 绑定入口）
+├── internal/               # 自包含子系统，不放进 main 包
+│   ├── autostart/          #   开机自启（LaunchAgent / 注册表 / XDG）
+│   ├── svcproc/            #   服务进程：探活、终止、拉起（unix + windows）
+│   ├── tray/               #   系统托盘（图标 + 菜单），只依赖三方法 Host 接口
+│   └── uiwatchdog/         #   WebKit 卡死检测（ui-hang.log + 重启）
 ├── core/                   # 核心：加密、存储、合并、审计、TOTP、Passkey、本地服务
 │   ├── crypto.go           #   Argon2id + AES-256-GCM
 │   ├── envelope.go         #   信封加密（hv=2）
@@ -217,6 +227,8 @@ LocalPass --help                    # 全部参数
 ├── docs/                   # PROJECT / PACKAGING / screenshots（界面图）
 └── .github/workflows/      # ci.yml（PR 校验）+ release.yml（打 tag 出包并发版）
 ```
+
+根目录的测试按主题合并：`app_test.go`（App 层单元）、`vault_flow_test.go`（信封加密 / KDF / 墓碑）、`sync_flow_test.go`（WebDAV 同步）、`service_flow_test.go`（CLI、模式切换、本地 API）。
 
 ---
 
@@ -257,6 +269,7 @@ cd frontend && npm run build # tsc 类型检查 + vite 构建
 - 托盘图标只有图标 + 三级菜单（显示主窗口 / 锁定 / 退出），没有实时状态文案；关闭「关窗驻留」后关窗即退出
 - 服务模式的自动解锁依赖钥匙串里已有密钥（先用界面解锁一次并勾选「记住」）
 - 加密格式 `hv=2`：升级后**旧版本客户端无法读取**，多设备请一并升级
+- 更新不做静默安装：校验过的安装包只是被下载并打开，安装仍由你完成（macOS 拖进「应用程序」/ Windows 运行 NSIS / Linux `dpkg -i`）
 - 内网后台（如路由器）把登录按钮做成非标准控件的情况已覆盖 `div` / `img` 形态；仍存不进时用弹窗里的「诊断当前页面」定位
 - 新设备若已自建库，与云端是两份不同的库：在「云端同步 → 接入云端库」输入云端库主密码或恢复码即可合并接入
 

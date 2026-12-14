@@ -25,6 +25,9 @@ import (
 	"time"
 
 	"localpass/core"
+	"localpass/internal/autostart"
+	"localpass/internal/tray"
+	"localpass/internal/uiwatchdog"
 
 	"github.com/bodgit/sevenzip"
 	"github.com/google/uuid"
@@ -32,6 +35,15 @@ import (
 	"github.com/yeka/zip"
 	"github.com/zalando/go-keyring"
 )
+
+// 托盘图标复用应用图标：macOS/Linux 用 64×64 派生 PNG，Windows 用现成的多尺寸 ICO。
+// 放在 main 包里 embed，是因为 embed 路径相对源文件，跨包拿不到 build/ 目录。
+//
+//go:embed build/trayicon.png
+var trayIconPNG []byte
+
+//go:embed build/windows/icon.ico
+var trayIconICO []byte
 
 const keyringService = "LocalPassApp"
 const keyringUser = "vaultKey"
@@ -52,6 +64,7 @@ type App struct {
 	vault      *core.Vault
 	server     *core.LocalServer
 	config     *core.Config
+	updater    *core.UpdateChecker
 	syncMgr    *core.SyncManager
 	auditMgr   *core.AuditManager
 	favicons   *core.FaviconStore
@@ -147,6 +160,8 @@ func NewApp() *App {
 	app.server.TokenFunc = app.extensionToken
 	// 准入失败主动提示用户：连发的探测会在 core 侧聚合成一条（见 security.go）。
 	app.server.AlertFunc = app.notifyAuthFailure
+	// 更新检查：只读公开的 Releases 接口，不携带任何本机信息。
+	app.updater = core.NewUpdateChecker(appVersion)
 	return app
 }
 
@@ -360,10 +375,12 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	// macOS：WebKit 在显示器配置变化时可能死锁主线程，这里起看门狗负责检测与自救。
 	if runtime.GOOS == "darwin" {
-		a.startUIWatchdog()
+		uiwatchdog.Start(ctx, a.appDir)
 	}
 	// 系统托盘：与「关窗驻留」配套，最小化到 Dock/任务栏之外多一个常驻入口。
-	startTray(a)
+	tray.Start(a, tray.Icons{PNG: trayIconPNG, ICO: trayIconICO})
+	// 新版本检查：延迟一次，不跟解锁/首屏抢时间。
+	a.startUpdateCheck()
 }
 
 // IsVaultInitialized checks if a vault file already exists.
@@ -2119,7 +2136,7 @@ func (a *App) SetKeepInBackground(enable bool) error {
 
 // IsAutoStartSupported 当前平台是否支持开机自启。
 func (a *App) IsAutoStartSupported() bool {
-	return autoStartSupported()
+	return autostart.Supported()
 }
 
 // GetAutoStart 是否已开启开机自启。
@@ -2137,7 +2154,7 @@ func (a *App) SetAutoStart(enable bool) error {
 	}
 	// 本进程已占着端口时不要立刻拉起服务：新进程只会因端口占用退出。
 	startNow := !a.server.Running()
-	if err := applyAutoStart(enable, exe, []string{"--service"}, startNow); err != nil {
+	if err := autostart.Apply(enable, exe, []string{"--service"}, startNow); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -2166,7 +2183,7 @@ func (a *App) GetServiceStatus() ServiceStatus {
 		Unlocked:         unlocked,
 		KeepInBackground: resident,
 		AutoStart:        auto,
-		AutoStartSupport: autoStartSupported(),
+		AutoStartSupport: autostart.Supported(),
 		PID:              os.Getpid(),
 		Executable:       exe,
 	}

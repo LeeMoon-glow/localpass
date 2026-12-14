@@ -1,6 +1,7 @@
 //go:build windows
 
-package main
+// Package svcproc 是后台服务进程的平台差异封装：探活、终止、以服务模式拉起。
+package svcproc
 
 import (
 	"fmt"
@@ -12,7 +13,7 @@ import (
 )
 
 // processAlive 通过 OpenProcess 判断进程是否存在。
-func processAlive(pid int) bool {
+func Alive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
@@ -30,13 +31,13 @@ func processAlive(pid int) bool {
 }
 
 // terminateProcess Windows 没有 SIGTERM，直接结束进程（服务模式不写盘，代价可接受）。
-func terminateProcess(p *os.Process) error {
+func Terminate(p *os.Process) error {
 	return p.Kill()
 }
 
 // spawnServiceProcess 用 DETACHED_PROCESS 启动后台服务：没有控制台窗口，
 // 也不挂在界面的控制台上，界面退出后它继续运行。
-func spawnServiceProcess(exe, addr, logPath string) (*os.Process, error) {
+func Spawn(exe, addr, logPath string) (*os.Process, error) {
 	args := []string{"--service", "--keyring"}
 	if addr != "" {
 		args = append(args, "--addr", addr)

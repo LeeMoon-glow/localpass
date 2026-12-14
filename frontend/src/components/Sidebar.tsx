@@ -33,6 +33,7 @@ export default function Sidebar({
   onSync,
   syncing,
   syncLabel,
+  updateAvailable,
 }: {
   view: string;
   onView: (v: string) => void;
@@ -43,6 +44,8 @@ export default function Sidebar({
   onSync: () => void;
   syncing: boolean;
   syncLabel: string;
+  /** 有新版本可用：在设置入口上点一个小标记，避免用户错过更新提示。 */
+  updateAvailable?: boolean;
 }) {
   return (
     <aside className="sidebar">
@@ -139,11 +142,29 @@ export default function Sidebar({
           <button
             className={`icon-btn ${view === 'settings' ? 'active' : ''}`}
             onClick={() => onView('settings')}
-            title={tr("设置")}
-            aria-label={tr("设置")}
-            style={view === 'settings' ? { background: 'var(--surface-3)', color: 'var(--text)' } : undefined}
+            title={updateAvailable ? tr("设置（有新版本）") : tr("设置")}
+            aria-label={updateAvailable ? tr("设置（有新版本）") : tr("设置")}
+            style={{
+              position: 'relative',
+              ...(view === 'settings' ? { background: 'var(--surface-3)', color: 'var(--text)' } : {}),
+            }}
           >
             <Icon name="settings" size={15} />
+            {updateAvailable && (
+              <span
+                aria-hidden
+                style={{
+                  position: 'absolute',
+                  top: 3,
+                  right: 3,
+                  width: 6,
+                  height: 6,
+                  borderRadius: 999,
+                  background: 'rgb(34, 197, 94)',
+                  boxShadow: '0 0 0 2px var(--surface)',
+                }}
+              />
+            )}
           </button>
           <div className="spacer" />
           <button className="icon-btn" onClick={onLock} title={tr("锁定密码库 ⌘L")} aria-label={tr("锁定密码库")}>

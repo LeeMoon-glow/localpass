@@ -1,7 +1,10 @@
-package main
+// Package tray 挂系统托盘图标（菜单栏 / 通知区）。
+//
+// 只依赖一个三方法的 Host 接口，不反向引用 main 包 —— 这样托盘逻辑能独立测试，
+// 根目录也不必为平台差异留三个文件。
+package tray
 
 import (
-	_ "embed"
 	"log"
 	"runtime"
 	"sync"
@@ -9,25 +12,31 @@ import (
 	"fyne.io/systray"
 )
 
-// 托盘图标复用应用图标：
+// Icons 是托盘要用的图标字节，由 main 通过 go:embed 注入：
 //   - macOS / Linux 用 build/trayicon.png（由 build/appicon.png 缩到 64×64，
 //     macOS 状态栏会再缩到 16pt，用大图缩放比直接用 1024px 原图更干净）；
 //   - Windows 直接复用安装包里那张多尺寸 build/windows/icon.ico。
 //
-// go:embed 需要目录里真的有这些文件，两者都是构建资源，随源码入库。
-//
-//go:embed build/trayicon.png
-var trayIconPNG []byte
+// 之所以不在这里 embed：embed 路径相对本文件，跨包引用不了 build/ 目录，
+// 而把图标复制一份进包内只会多出两份二进制。
+type Icons struct {
+	PNG []byte
+	ICO []byte
+}
 
-//go:embed build/windows/icon.ico
-var trayIconICO []byte
+// Host 是托盘能操作的三个动作，由 main.App 实现。
+type Host interface {
+	ShowWindow()
+	LockAndReload()
+	QuitApp()
+}
 
-// trayIconFor 按平台选图标字节。抽成函数是为了能在不启动 GUI 的情况下测。
-func trayIconFor(goos string) []byte {
+// iconFor 按平台选图标字节。抽成函数是为了能在不启动 GUI 的情况下测。
+func iconFor(goos string, icons Icons) []byte {
 	if goos == "windows" {
-		return trayIconICO
+		return icons.ICO
 	}
-	return trayIconPNG
+	return icons.PNG
 }
 
 // trayMenuItem 是托盘菜单的静态定义，抽出来便于校验文案与顺序。
@@ -52,8 +61,8 @@ var trayOnce sync.Once
 // （macOS 上是 [NSApp run]，Linux 上是自己的 DBus 循环），那会把 Wails 的窗口循环顶掉。
 // 外部循环模式下它只负责注册状态栏条目，循环仍由 Wails 负责，
 // 需要我们在主线程调用一次它返回的 start()。
-func startTray(app *App) {
-	if app == nil {
+func Start(host Host, icons Icons) {
+	if host == nil {
 		return
 	}
 	trayOnce.Do(func() {
@@ -65,7 +74,7 @@ func startTray(app *App) {
 			}
 		}()
 
-		start, _ := systray.RunWithExternalLoop(func() { trayOnReady(app) }, func() {})
+		start, _ := systray.RunWithExternalLoop(func() { onReady(host, icons) }, func() {})
 
 		// 创建状态栏条目必须在 UI 主线程：Wails 的 OnStartup 跑在 goroutine 里，
 		// 所以这里交给按平台实现的调度（macOS 走 dispatch_async 到主队列）。
@@ -73,16 +82,16 @@ func startTray(app *App) {
 	})
 }
 
-// trayOnReady 在托盘初始化完成后装配图标与菜单。
+// onReady 在托盘初始化完成后装配图标与菜单。
 // 它由 systray 在自己的 goroutine 里回调，所以自己也带一层 recover。
-func trayOnReady(app *App) {
+func onReady(host Host, icons Icons) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("托盘图标装配失败（已忽略）：%v", r)
 		}
 	}()
 
-	systray.SetIcon(trayIconFor(runtime.GOOS))
+	systray.SetIcon(iconFor(runtime.GOOS, icons))
 	systray.SetTooltip("LocalPass — 本地加密密码库")
 
 	items := make(map[string]*systray.MenuItem, len(trayMenuItems))
@@ -97,13 +106,13 @@ func trayOnReady(app *App) {
 		for {
 			select {
 			case <-items["show"].ClickedCh:
-				app.ShowWindow()
+				host.ShowWindow()
 			case <-items["lock"].ClickedCh:
 				// 与菜单栏「锁定密码库」同一个入口：锁库 + 重载界面，
 				// 托盘随后仍可用「显示主窗口」把解锁页叫出来。
-				app.LockAndReload()
+				host.LockAndReload()
 			case <-items["quit"].ClickedCh:
-				app.QuitApp()
+				host.QuitApp()
 				systray.Quit()
 				return
 			}

@@ -219,11 +219,11 @@ flowchart TB
 - `main.go`：自实现参数解析（`parseCLI`），忽略 macOS 从 Finder 注入的 `-psn_*`，未知参数静默跳过。
 - `service.go`：服务模式运行器。日志默认写 `~/.localpass/service.log`（超 2MB 轮转一次），状态写 `service.pid`，`--status` 用 `/api/status` 做健康检查，`--stop` 发 SIGTERM 并等进程真正退出。
 - `app.go`：`beforeClose` 在「已解锁 + 开启驻留」时最小化而不是退出；`QuitApp` 置位 `quitting` 后调用 `runtime.Quit`，保证菜单退出不被驻留逻辑拦下；`LockAndReload` 供菜单锁定使用。
-- `service_switch.go`：**一键切换**（设置页按钮，不需要终端）。
+- `service_switch.go`（进程操作交给 `internal/svcproc`）：**一键切换**（设置页按钮，不需要终端）。
   - 切入：把 DEK 写入系统钥匙串 → **先停掉界面自己的监听**（端口只有一份）→ `Setsid`/`DETACHED_PROCESS` 拉起 `--service` → 探活并核对 pid 后才退出界面；任何一步失败都把界面自己的服务起回来。
   - 切回：对后台进程发 SIGTERM → 等进程真正退出 → 重试绑定端口，由界面进程接管。
   - 命令行的 `--service` / `--status` / `--stop` 仍然保留，供脚本、开机自启与排障使用。
-- `autostart.go`：开机自启一律以 `--service` 注册（macOS LaunchAgent / Windows Run 键 / Linux XDG autostart），内存代价最小。
+- `internal/autostart`：开机自启一律以 `--service` 注册（macOS LaunchAgent / Windows Run 键 / Linux XDG autostart），内存代价最小。
 - `core/server.go`：`Start(addr)` 幂等且先 `net.Listen` 再 `Serve`，端口占用返回错误而不是 `panic`；服务端设 `ReadHeaderTimeout/ReadTimeout/WriteTimeout/IdleTimeout`，并统计请求数用于空闲判定。
 
 安全取舍：
@@ -242,7 +242,14 @@ flowchart TB
 localPass/
 ├── main.go                 # Wails 入口，绑定 App
 ├── app.go                  # App 结构体：全部对外 Go 方法（Wails Bind）
-├── tray.go                 # 系统托盘：状态栏图标 + 菜单（图标复用应用图标）
+├── service.go              # 服务模式：本地 HTTP API 装配
+├── service_switch.go       # 界面模式 ↔ 后台服务模式切换
+├── updater_app.go          # 更新检查 / 安装包下载（Wails 绑定入口）
+├── internal/               # 自包含子系统（不放进 package main，可独立测试）
+│   ├── autostart/          # 开机自启：LaunchAgent / 注册表 / XDG autostart
+│   ├── svcproc/            # 服务进程探活 / 终止 / 拉起（unix + windows）
+│   ├── tray/               # 系统托盘：图标 + 菜单，只依赖 BackendHost 三方法接口
+│   └── uiwatchdog/         # WebKit 主线程卡死检测与自救
 ├── wails.json              # Wails 项目配置
 ├── go.mod / go.sum         # Go 依赖
 ├── core/                   # 核心业务逻辑（无 UI 依赖）
@@ -286,6 +293,15 @@ localPass/
 ├── scripts/                # 三平台打包、扩展打包、版本校验
 └── build-ext.sh            # 扩展打包脚本 → LocalPass-Extension.zip
 ```
+
+根目录的 Go 测试按主题合并，避免一个功能一个文件：
+
+| 文件 | 覆盖 |
+|---|---|
+| `app_test.go` | App 公开方法的单元测试（合并/导入/令牌脱敏/扩展脚本静态断言/托盘图标 embed/更新检查） |
+| `vault_flow_test.go` | 信封加密、KDF 参数升级、恢复码、墓碑与跨设备传播 |
+| `sync_flow_test.go` | WebDAV 同步：配置、首传、串行化、失败不落库、会话变更丢弃 |
+| `service_flow_test.go` | CLI 解析、状态文件、模式切换、本地 API 准入 |
 
 ### 3.2 数据模型
 
@@ -532,6 +548,28 @@ classDiagram
 |---|---|---|
 | `DetectBrowsers` | `() []string` | 检测已安装浏览器（Chrome/Edge/Brave） |
 | `ExportExtension` | `() (string, error)` | 导出扩展文件到 `~/Downloads/LocalPass-Extension` 并打开 |
+
+#### 更新检查
+
+| 方法 | 签名 | 说明 |
+|---|---|---|
+| `GetUpdateInfo` | `() core.UpdateInfo` | 取当前结果（首次调用会真查一次，之后 10 分钟内走缓存） |
+| `CheckForUpdate` | `(force bool) core.UpdateInfo` | 「检查更新」按钮；`force` 绕过缓存 |
+| `DownloadUpdate` | `() (core.UpdateDownload, error)` | 下载当前平台安装包 → 校验 → 唤起安装程序 |
+
+实现要点（`core/updater.go` + `updater_app.go`）：
+
+| 项 | 说明 |
+|---|---|
+| 数据源 | `GET https://api.github.com/repos/{repo}/releases/latest`，只认非 draft / 非 prerelease（beta 不会推给所有人） |
+| 版本比较 | 点分数字，容忍 `v` 前缀与 `-pre` / `+build` 后缀；任一侧解析失败一律「不提醒」 |
+| 缓存 | 10 分钟，失败结果同样缓存（断网连点不必每次等满超时） |
+| 超时 | JSON 查询 12 秒；安装包下载 15 分钟（慢网十几 MB 要几分钟） |
+| 进度 | `UpdateChecker.OnProgress` 回调 → `update:progress` 事件 → 按钮显示百分比 |
+| 校验 | 下载时同步算 SHA-256，与同 Release 的 `SHA256SUMS` 比对；不一致直接删文件报错。该文件来自同一发布，能挡传输损坏，但不是防篡改的信任根 |
+| 不静默安装 | macOS 无签名替换运行中的 `.app` 极易「已损坏」，Windows/Linux 也需用户确认，因此只「下载 + 打开」 |
+| 关闭方式 | 环境变量 `LOCALPASS_NO_UPDATE_CHECK=1`；服务模式（无 GUI ctx）本身不检查 |
+| 隐私 | 只发一次匿名 HTTPS 请求，不带设备标识、令牌或库内容 |
 
 #### 其他
 

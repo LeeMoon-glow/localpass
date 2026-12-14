@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"localpass/internal/svcproc"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,13 +59,13 @@ func (a *App) EnterServiceMode() error {
 	// 先让出端口，否则子进程一定启动失败
 	a.server.Stop()
 
-	proc, err := spawnServiceProcess(exe, addr, filepath.Join(a.appDir, serviceLogName))
+	proc, err := svcproc.Spawn(exe, addr, filepath.Join(a.appDir, serviceLogName))
 	if err != nil {
 		a.startLocalServer() // 切不过去就把服务起回来，界面仍然可用
 		return fmt.Errorf("启动后台服务失败：%w", err)
 	}
 	if err := waitServiceReady(proc.Pid, addr, serviceStartTimeout); err != nil {
-		_ = terminateProcess(proc)
+		_ = svcproc.Terminate(proc)
 		a.startLocalServer()
 		// 服务起不来的原因（钥匙串取不到密钥、密码库被占用等）只写在它自己的日志里，
 		// 用户又刚从界面切过来、没有终端可看 —— 直接把最后几行带进错误提示。
@@ -89,7 +90,7 @@ func (a *App) ExitServiceMode() error {
 	}
 
 	if proc, err := os.FindProcess(pid); err == nil {
-		if terr := terminateProcess(proc); terr != nil {
+		if terr := svcproc.Terminate(proc); terr != nil {
 			return fmt.Errorf("停止后台服务失败（pid=%d）：%w", pid, terr)
 		}
 	}
@@ -174,7 +175,7 @@ func waitServiceReady(pid int, addr string, timeout time.Duration) error {
 
 func waitProcessGone(pid int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for processAlive(pid) {
+	for svcproc.Alive(pid) {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("后台服务（pid=%d）未在 %s 内退出", pid, timeout)
 		}

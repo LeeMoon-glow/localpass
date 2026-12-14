@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"localpass/internal/svcproc"
 	"log"
 	"net/http"
 	"os"
@@ -87,7 +88,7 @@ func readServiceState() (pid int, addr string, ok bool) {
 	if st.PID == os.Getpid() {
 		return 0, "", false
 	}
-	if !processAlive(st.PID) {
+	if !svcproc.Alive(st.PID) {
 		return 0, "", false
 	}
 	return st.PID, st.Addr, true
@@ -416,13 +417,13 @@ func runServiceStop() int {
 		fmt.Println("后台服务已不在运行")
 		return 0
 	}
-	if err := terminateProcess(proc); err != nil {
+	if err := svcproc.Terminate(proc); err != nil {
 		fmt.Printf("停止失败（pid=%d）：%v\n", pid, err)
 		return 1
 	}
 	// 等进程真正退出，避免用户紧接着重启时撞上端口占用
 	for i := 0; i < 50; i++ {
-		if !processAlive(pid) {
+		if !svcproc.Alive(pid) {
 			removeServiceState()
 			fmt.Printf("后台服务已停止 (pid=%d)\n", pid)
 			return 0

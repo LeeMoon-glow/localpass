@@ -30,6 +30,7 @@ import {
 import type { main } from '../../wailsjs/go/models';
 import { Icon } from './icons';
 import { Dialog, Switch, useToast } from './ui';
+import UpdateCard from './UpdateCard';
 import { faviconEnabled, refreshFavicons, setFaviconEnabled } from './Favicon';
 import { t as tr, LangToggle } from '../i18n';
 
@@ -534,6 +535,9 @@ export default function SettingsView({ onNavigate }: { onNavigate: (v: string) =
           <div className="kv"><span className="kv-label">{tr("桌面框架")}</span><span className="kv-value">Wails v2 · Go + React 19</span></div>
           <div className="kv"><span className="kv-label">{tr("本地服务")}</span><span className="kv-value">{tr("127.0.0.1:4848（仅本机）")}</span></div>
         </section>
+
+        {/* 软件更新 */}
+        <UpdateCard />
       </div>
 
       <Dialog
