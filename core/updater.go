@@ -2,7 +2,9 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,7 +45,21 @@ const (
 	updateMaxBytes = 300 << 20
 	// updateNotesLimit 是 Release 正文截断长度：整篇 thousands 字塞进界面没有意义。
 	updateNotesLimit = 4000
+	// updateSigningPubKeyHex 是维护者 Ed25519 公钥（32 字节 hex）。
+	// 非空时强制验签 Release 中的 SHA256SUMS.sig，形成独立于 GitHub 资产列表的信任根；
+	// 为空时仍强制 SHA256SUMS 摘要校验与主机白名单（兼容历史未签名 Release）。
+	updateSigningPubKeyHex = ""
 )
+
+// updateTrustedHosts 是允许下载更新资产的主机白名单。
+// GitHub Releases 的 browser_download_url 会 302 到 objects.githubusercontent.com，
+// 每一跳都必须落在这个列表里，避免 Release 字段被替换后把安装包指向第三方。
+var updateTrustedHosts = []string{
+	"github.com",
+	"objects.githubusercontent.com",
+	"github-releases.githubusercontent.com",
+	"release-assets.githubusercontent.com",
+}
 
 // UpdateAsset 是一个可下载的发布资产。
 type UpdateAsset struct {
@@ -74,8 +91,8 @@ type UpdateDownload struct {
 	Path      string `json:"path"`
 	AssetName string `json:"assetName"`
 	Size      int64  `json:"size"`
-	// Verified 表示与 Release 里的 SHA256SUMS 对上了。
-	// 校验和来自同一 Release，能挡住传输损坏与半截文件，但不是防篡改的信任根。
+	// Verified 表示与 Release 里的 SHA256SUMS 对上了（现在是下载前置条件，恒为 true）。
+	// 若配置了维护者公钥，SHA256SUMS 本身还经过 Ed25519 验签。
 	Verified bool `json:"verified"`
 }
 
@@ -92,6 +109,10 @@ type UpdateChecker struct {
 	// OnProgress 下载进度回调（已收字节、总字节；总长未知时为 0），可为 nil。
 	// 用回调而不是事件，是为了让 core 不依赖 Wails 运行时，测试也直接可断言。
 	OnProgress func(received, total int64)
+	// AllowedDownloadHosts 覆盖默认下载主机白名单（测试用）。
+	AllowedDownloadHosts []string
+	// SigningPubKey 覆盖内置维护者 Ed25519 公钥（测试/维护者用）。
+	SigningPubKey ed25519.PublicKey
 
 	mu       sync.Mutex
 	cached   UpdateInfo
@@ -356,11 +377,92 @@ func PickAsset(assets []UpdateAsset, goos string) (UpdateAsset, bool) {
 
 // Download 把安装包下到 dir，并用同 Release 的 SHA256SUMS 校验。
 //
+// 校验和缺失、摘要不匹配、下载主机不在白名单内一律视为硬失败，绝不把未校验的
+// 安装包交到安装器手里。若配置了维护者 Ed25519 公钥，SHA256SUMS 还须验签通过。
+//
 // 不自动安装也不自动替换应用本体：macOS 的自替换在没有签名与稳定 bundle 路径时
 // 极易把应用弄坏，Windows NSIS/Linux deb 也都需要用户确认或管理员密码。
 // 这里只负责「把正确的包拿下来」，再由界面引导用户打开。
 func (c *UpdateChecker) Download(info UpdateInfo, dir string) (UpdateDownload, error) {
 	return c.downloadFor(info, dir, runtime.GOOS)
+}
+
+// allowedDownloadURL 校验下载地址（含重定向）是否在可信主机与协议范围内。
+func (c *UpdateChecker) allowedDownloadURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return errors.New("下载地址无效")
+	}
+	custom := c.AllowedDownloadHosts != nil
+	hosts := c.AllowedDownloadHosts
+	if !custom {
+		hosts = updateTrustedHosts
+		if u.Scheme != "https" {
+			return errors.New("下载地址必须使用 HTTPS")
+		}
+	} else if u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("下载地址协议无效")
+	}
+	host := strings.ToLower(u.Host)
+	hostname := strings.ToLower(u.Hostname())
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if (strings.Contains(h, ":") && host == h) || (!strings.Contains(h, ":") && hostname == h) {
+			return nil
+		}
+	}
+	return fmt.Errorf("下载地址不在可信主机列表中: %s", hostname)
+}
+
+// downloadClient 为下载/校验和构造带跳转主机校验的 HTTP 客户端。
+func (c *UpdateChecker) downloadClient(timeout time.Duration) *http.Client {
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("重定向次数过多")
+			}
+			return c.allowedDownloadURL(req.URL.String())
+		},
+	}
+	if timeout > 0 {
+		client.Timeout = timeout
+	}
+	if c.Client != nil {
+		client.Transport = c.Client.Transport
+	}
+	return client
+}
+
+// safeAssetName 限定发布资产名只含安全字符，避免把 & | % ( ) 等 shell 元字符
+// 或路径分隔符带进下载文件名与安装器启动路径。
+func safeAssetName(name string) bool {
+	if name == "" || len(name) > 128 || name == "." || name == ".." {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // downloadFor 让平台成为参数：测试不必依赖跑在哪个系统上。
@@ -370,20 +472,26 @@ func (c *UpdateChecker) downloadFor(info UpdateInfo, dir, goos string) (UpdateDo
 	if !ok {
 		return zero, fmt.Errorf("该版本没有适用于当前平台（%s）的安装包", goos)
 	}
+	if !safeAssetName(asset.Name) {
+		return zero, errors.New("安装包名称不合法，已拒绝下载")
+	}
 	if info.Latest == "" {
 		return zero, errors.New("缺少版本号")
 	}
 	if dir == "" {
 		return zero, errors.New("未指定下载目录")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return zero, fmt.Errorf("创建下载目录失败：%w", err)
+	if err := c.allowedDownloadURL(asset.URL); err != nil {
+		return zero, fmt.Errorf("安装包地址不可信：%w", err)
 	}
 
-	sums, _ := c.fetchChecksums(info)
-	expect := ""
-	if sums != nil {
-		expect = sums[asset.Name]
+	sums, err := c.fetchChecksums(info)
+	if err != nil {
+		return zero, fmt.Errorf("无法获取可信校验和，已拒绝下载：%w", err)
+	}
+	expect, ok := sums[asset.Name]
+	if !ok || !isSHA256Hex(expect) {
+		return zero, fmt.Errorf("发布记录缺少 %s 的有效校验和，已拒绝下载", asset.Name)
 	}
 
 	target := filepath.Join(dir, filepath.Base(asset.Name))
@@ -394,7 +502,7 @@ func (c *UpdateChecker) downloadFor(info UpdateInfo, dir, goos string) (UpdateDo
 		os.Remove(tmp)
 		return zero, err
 	}
-	if expect != "" && !strings.EqualFold(expect, got) {
+	if !strings.EqualFold(expect, got) {
 		os.Remove(tmp)
 		return zero, errors.New("安装包校验失败（可能与发布记录不一致），已丢弃下载文件")
 	}
@@ -408,12 +516,15 @@ func (c *UpdateChecker) downloadFor(info UpdateInfo, dir, goos string) (UpdateDo
 		Path:      target,
 		AssetName: asset.Name,
 		Size:      size,
-		Verified:  expect != "",
+		Verified:  true,
 	}, nil
 }
 
 // fetchToFile 下载到文件，同时算 sha256（避免为了校验再读一遍大文件）。
 func (c *UpdateChecker) fetchToFile(url, dest string) (int64, string, error) {
+	if err := c.allowedDownloadURL(url); err != nil {
+		return 0, "", fmt.Errorf("下载地址不可信：%w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), updateDownloadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -422,13 +533,9 @@ func (c *UpdateChecker) fetchToFile(url, dest string) (int64, string, error) {
 	}
 	req.Header.Set("User-Agent", "LocalPass/"+c.Current)
 
-	// 注意别复用 c.Client：它带 12 秒总超时（给 JSON 查询用的），
-	// 十几 MB 的安装包在慢网下必然被它掐断（实测：24 秒后 context deadline exceeded）。
-	// 这里改用「无客户端超时 + 5 分钟 context」的组合，超时由 ctx 统一管。
-	client := &http.Client{}
-	if c.Client != nil {
-		client.Transport = c.Client.Transport
-	}
+	// 注意别给客户端设 c.Client 的 12 秒查询超时（十几 MB 安装包在慢网下会被掐断），
+	// 超时由这里的 15 分钟 context 统一管；跳转主机由 downloadClient 逐跳复核。
+	client := c.downloadClient(0)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", fmt.Errorf("下载失败：%w", err)
@@ -487,42 +594,91 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// fetchChecksums 取同 Release 的 SHA256SUMS，返回 文件名→摘要。
-// 取不到就不校验（Verified=false），不因此阻断下载：老版本 Release 里可能没有这个文件。
-func (c *UpdateChecker) fetchChecksums(info UpdateInfo) (map[string]string, error) {
-	var url string
-	for _, a := range info.Assets {
-		if strings.EqualFold(a.Name, "SHA256SUMS") {
-			url = a.URL
-			break
-		}
+// signingKey 返回用于校验 SHA256SUMS.sig 的维护者 Ed25519 公钥；
+// nil 表示尚未配置信任根公钥（此时仍强制 SHA256SUMS 摘要与主机白名单）。
+func (c *UpdateChecker) signingKey() ed25519.PublicKey {
+	if len(c.SigningPubKey) == ed25519.PublicKeySize {
+		return c.SigningPubKey
 	}
-	if url == "" {
-		return nil, errors.New("该版本没有校验和文件")
+	if updateSigningPubKeyHex == "" {
+		return nil
 	}
+	raw, err := hex.DecodeString(updateSigningPubKeyHex)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil
+	}
+	return ed25519.PublicKey(raw)
+}
 
+// fetchAssetBytes 取小体积的校验和/签名文件。
+func (c *UpdateChecker) fetchAssetBytes(rawURL string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "LocalPass/"+c.Current)
-	client := c.Client
-	if client == nil {
-		client = &http.Client{Timeout: updateTimeout}
-	}
-	resp, err := client.Do(req)
+	resp, err := c.downloadClient(updateTimeout).Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("校验和下载失败：HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) == 0 {
+		return nil, errors.New("下载到的文件为空")
+	}
+	return body, nil
+}
+
+// fetchChecksums 取同 Release 的 SHA256SUMS，返回 文件名→摘要。
+// 取不到一律硬失败，不再降级成「无校验下载」；若配置了维护者公钥，
+// SHA256SUMS 必须带有与之匹配的 Ed25519 签名（SHA256SUMS.sig）。
+func (c *UpdateChecker) fetchChecksums(info UpdateInfo) (map[string]string, error) {
+	sumsURL, sigURL := "", ""
+	for _, a := range info.Assets {
+		switch {
+		case strings.EqualFold(a.Name, "SHA256SUMS"):
+			sumsURL = a.URL
+		case strings.EqualFold(a.Name, "SHA256SUMS.sig"):
+			sigURL = a.URL
+		}
+	}
+	if sumsURL == "" {
+		return nil, errors.New("该版本没有 SHA256SUMS 校验和文件")
+	}
+	if err := c.allowedDownloadURL(sumsURL); err != nil {
+		return nil, fmt.Errorf("校验和地址不可信：%w", err)
+	}
+
+	raw, err := c.fetchAssetBytes(sumsURL, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	if pub := c.signingKey(); pub != nil {
+		if sigURL == "" {
+			return nil, errors.New("该版本缺少 SHA256SUMS.sig 签名文件")
+		}
+		if err := c.allowedDownloadURL(sigURL); err != nil {
+			return nil, fmt.Errorf("签名地址不可信：%w", err)
+		}
+		sig, err := c.fetchAssetBytes(sigURL, 4096)
+		if err != nil {
+			return nil, err
+		}
+		if !ed25519.Verify(pub, raw, sig) {
+			return nil, errors.New("SHA256SUMS 签名验证失败，已拒绝下载")
+		}
 	}
 
 	sums := make(map[string]string, 8)
-	sc := bufio.NewScanner(io.LimitReader(resp.Body, 1<<20))
+	sc := bufio.NewScanner(bytes.NewReader(raw))
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) != 2 {

@@ -50,19 +50,14 @@ func (s *AuthFailureSummary) Detail() string {
 	return strings.Join(parts, " ")
 }
 
-// clientAddr 取请求方地址：优先连接对端，其次 X-Forwarded-For。
+// clientAddr 只取 TCP 连接对端地址，绝不采信 X-Forwarded-For 等代理头。
 //
-// 本服务只监听回环，正常情况连接对端就是 127.0.0.1:port；但要的是端口，
-// 端口能区分「浏览器扩展」和「另一个本机程序」的同时在线连接。
+// 本服务只监听回环，链路上不存在可信反向代理；若采信客户端可伪造的转发头，
+// 审计日志与告警里的「来源」就能被任意伪装，事后无法追溯真实连接。
+// 保留端口有助于区分同时在线的浏览器扩展与本机其他程序。
 func clientAddr(r *http.Request) string {
 	if r == nil {
 		return ""
-	}
-	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); fwd != "" {
-		if i := strings.Index(fwd, ","); i > 0 {
-			return strings.TrimSpace(fwd[:i])
-		}
-		return fwd
 	}
 	if host, port, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return net.JoinHostPort(host, port)

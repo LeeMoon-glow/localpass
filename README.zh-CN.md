@@ -15,7 +15,7 @@
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-当前版本：**2.3.0**
+当前版本：**2.3.1**
 
 ---
 
@@ -132,12 +132,12 @@ wails build
 ./scripts/package-linux.sh                 # ubuntu 22.04 容器内编译 + deb
 
 # 版本号自检（main.go ↔ 扩展 manifest ↔ tag）
-./scripts/check-version.sh v2.3.0
+./scripts/check-version.sh v2.3.1
 ```
 
 签名、公证、CI 细节见 [docs/PACKAGING.md](docs/PACKAGING.md)。CI 是两条线：`ci.yml` 管主干/PR 的
 格式、单测、版本一致性与构建冒烟；`release.yml` 在打 tag 后自动出三平台安装包 + 扩展 zip + `SHA256SUMS`，
-建 Release 并把资产挂上去（`git tag v2.3.0 && git push origin v2.3.0`）。
+建 Release 并把资产挂上去（`git tag v2.3.1 && git push origin v2.3.1`）。
 
 ---
 
@@ -156,7 +156,7 @@ wails build
 2. `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选该目录
 3. 回桌面端点 **复制到剪贴板**（完整令牌只经此出口；界面只显示 `前4…后4`）
 4. 打开扩展弹窗 → 粘贴令牌 → 保存
-5. 确认 `chrome://extensions` 卡片上的版本与桌面端一致（当前 `2.3.0`）；不一致说明加载的是旧副本，点刷新，或移除多余副本
+5. 确认 `chrome://extensions` 卡片上的版本与桌面端一致（当前 `2.3.1`）；不一致说明加载的是旧副本，点刷新，或移除多余副本
 
 > 令牌 60 秒后从剪贴板自动清空（仅在内容仍是该令牌时）。重新生成令牌后旧令牌立即失效，扩展需重新配对。
 

@@ -272,11 +272,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  // /api/status 无需令牌，绝不能把完整配对令牌以明文发到非加密通道上。
   const apiJson = async (path) => {
-    const tok = (await chrome.storage.local.get('extension_token')).extension_token || '';
-    const res = await fetch('http://127.0.0.1:4848' + path, {
-      headers: tok ? { 'X-LocalPass-Token': tok } : {},
-    });
+    const res = await fetch('http://127.0.0.1:4848' + path);
     return { status: res.status, body: await res.text().catch(() => '') };
   };
 

@@ -2,8 +2,10 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"image/png"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -101,7 +103,9 @@ func TestParseSiteURL(t *testing.T) {
 	}{
 		{"github.com", "github.com", true},
 		{"https://www.notion.so/workspace/x", "www.notion.so", true},
-		{"http://192.168.1.9:8080/login", "192.168.1.9", true},
+		{"http://192.168.1.9:8080/login", "", false}, // SSRF 防护：拒绝 IP 字面量
+		{"http://127.0.0.1:8080", "", false},
+		{"http://[::1]/", "", false},
 		{"", "", false},
 		{"localhost", "", false},
 		{"ftp://example.com", "", false},
@@ -122,6 +126,49 @@ func TestParseAttrs(t *testing.T) {
 	attrs := parseAttrs(tag)
 	if attrs["rel"] != "shortcut icon" || attrs["href"] != "/static/fav.png" || attrs["sizes"] != "64x64" {
 		t.Errorf("属性解析错误: %#v", attrs)
+	}
+}
+
+func TestIsPublicIP(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "172.31.255.254",
+		"192.168.1.1", "169.254.169.254", "0.0.0.0", "100.64.0.1",
+		"192.0.0.1", "198.18.0.1", "198.51.100.1", "203.0.113.1",
+		"224.0.0.1", "240.0.0.1", "::1", "fc00::1", "fe80::1",
+		"::ffff:127.0.0.1", "2001:db8::1",
+	}
+	for _, s := range blocked {
+		ip := netip.MustParseAddr(s)
+		if isPublicIP(ip) {
+			t.Errorf("应拒绝非公网地址 %s", s)
+		}
+	}
+	for _, s := range []string{"1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"} {
+		ip := netip.MustParseAddr(s)
+		if !isPublicIP(ip) {
+			t.Errorf("应放行公网地址 %s", s)
+		}
+	}
+}
+
+func TestSameSiteHost(t *testing.T) {
+	if !sameSiteHost("example.com", "cdn.example.com") || !sameSiteHost("www.example.com", "example.com") {
+		t.Error("同站父子域应匹配")
+	}
+	if sameSiteHost("example.com", "example.com.evil.test") || sameSiteHost("example.com", "evil.example.com.evil.test") {
+		t.Error("不同注册域不应匹配")
+	}
+}
+
+func TestFaviconSafeDialBlocksLoopback(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:1", "localhost:1", "[::1]:1"} {
+		conn, err := faviconSafeDial(context.Background(), "tcp", addr)
+		if conn != nil {
+			conn.Close()
+		}
+		if err == nil {
+			t.Errorf("拨号 %s 应被拒绝", addr)
+		}
 	}
 }
 

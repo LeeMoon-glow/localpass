@@ -50,14 +50,16 @@ type ProviderWebDAV struct {
 	verified bool // 认证通过后置位，避免每次刷新状态都多打一次请求
 }
 
-// Authorize 校验并规范化配置。地址缺协议头会自动补 https://，末尾补 /。
-func (p *ProviderWebDAV) Authorize(syncConfig map[string]string) error {
-	endpoint := strings.TrimSpace(syncConfig["endpoint"])
-	user := strings.TrimSpace(syncConfig["username"])
-	pass := strings.TrimSpace(syncConfig["password"])
+// NormalizeWebDAVConfig 就地规范化待落盘的 WebDAV 配置。
+// 除补全协议与路径外，还会把 URL 内嵌的 user:pass@ 提取到独立字段并彻底剥离：
+// endpoint 会明文写进 config.json 并出现在诊断报告里，绝不能残留密码。
+func NormalizeWebDAVConfig(settings map[string]string) error {
+	endpoint := strings.TrimSpace(settings["endpoint"])
+	user := strings.TrimSpace(settings["username"])
+	pass := strings.TrimSpace(settings["password"])
 
-	if endpoint == "" || user == "" || pass == "" {
-		return fmt.Errorf("WebDAV 配置不完整：地址、用户名、密码都要填写")
+	if endpoint == "" {
+		return errors.New("WebDAV 配置不完整：地址、用户名、密码都要填写")
 	}
 
 	if !strings.Contains(endpoint, "://") {
@@ -65,7 +67,23 @@ func (p *ProviderWebDAV) Authorize(syncConfig map[string]string) error {
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("WebDAV 地址无效: %s", syncConfig["endpoint"])
+		// 错误信息不回显原始地址：它可能内嵌 user:pass@，会写进日志与界面。
+		return errors.New("WebDAV 地址无效：请检查地址是否包含合法主机")
+	}
+
+	if u.User != nil {
+		if user == "" {
+			user = u.User.Username()
+		}
+		if pass == "" {
+			if p, ok := u.User.Password(); ok {
+				pass = p
+			}
+		}
+		u.User = nil
+	}
+	if user == "" || pass == "" {
+		return errors.New("WebDAV 配置不完整：地址、用户名、密码都要填写")
 	}
 
 	// 坚果云的 WebDAV 根在 /dav/：只填了域名时自动补全，否则请求会落到网站根目录
@@ -93,11 +111,26 @@ func (p *ProviderWebDAV) Authorize(syncConfig map[string]string) error {
 	u.RawPath = ""
 	u.RawQuery = ""
 	u.Fragment = ""
-	endpoint = u.String()
 
-	p.endpoint = endpoint
-	p.username = user
-	p.password = pass
+	settings["endpoint"] = u.String()
+	settings["username"] = user
+	settings["password"] = pass
+	return nil
+}
+
+// Authorize 校验并规范化配置。地址缺协议头会自动补 https://，末尾补 /。
+func (p *ProviderWebDAV) Authorize(syncConfig map[string]string) error {
+	clean := make(map[string]string, len(syncConfig))
+	for k, v := range syncConfig {
+		clean[k] = v
+	}
+	if err := NormalizeWebDAVConfig(clean); err != nil {
+		return err
+	}
+
+	p.endpoint = clean["endpoint"]
+	p.username = clean["username"]
+	p.password = clean["password"]
 	p.client = &http.Client{Timeout: 30 * time.Second}
 	p.verified = false
 	return nil

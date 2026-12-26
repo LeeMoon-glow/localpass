@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 )
 
@@ -82,11 +83,39 @@ func LoadConfig(path string) (*Config, error) {
 	return &config, nil
 }
 
-// SaveConfig writes the configuration to disk
+// EnsurePrivateDir 确保目录存在且仅属主可访问（保留属主原有权限位）。
+// MkdirAll 对已存在的目录不会收紧权限，历史目录可能是 0755。
+func EnsurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("not a directory: %s", dir)
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return os.Chmod(dir, perm&0o700)
+	}
+	return nil
+}
+
+// writePrivateFile 以 0600 写入含敏感信息的文件，并收紧已存在文件的权限。
+// os.WriteFile 仅在新建文件时应用 mode，旧文件（例如历史版本的 0644）需要显式 Chmod。
+func writePrivateFile(path string, data []byte) error {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+// SaveConfig writes the configuration to disk (0600: 含扩展令牌与同步凭据)
 func SaveConfig(path string, config *Config) error {
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return writePrivateFile(path, data)
 }

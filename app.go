@@ -128,7 +128,7 @@ func (a *App) deviceIDLocked() string {
 func NewApp() *App {
 	home, _ := os.UserHomeDir()
 	appDir := filepath.Join(home, ".localpass")
-	os.MkdirAll(appDir, 0700)
+	_ = core.EnsurePrivateDir(appDir)
 
 	app := &App{
 		configPath: filepath.Join(appDir, "config.json"),
@@ -1723,22 +1723,18 @@ func (a *App) UpdateSyncConfig(provider string, settings map[string]string) erro
 		return nil // 移除配置
 	}
 
-	// 先把地址规范化再落盘：坚果云的 /dav/ 根目录不可写，Authorize 会自动补一层
-	// LocalPass/ 子目录。存进去的必须是真正生效的地址，否则界面显示的和实际使用的
-	// 不一致，用户会对着一个「看起来没问题」的地址反复排查。
+	// 先把配置规范化再落盘：坚果云的 /dav/ 根目录不可写，会自动补一层 LocalPass/；
+	// 地址里若内嵌 user:pass@，凭据提取到独立字段并从 URL 中剔除，避免明文落盘。
+	// 存进去的必须是真正生效的地址，否则界面显示的和实际使用的不一致。
 	if provider == "webdav" {
-		probe := &core.ProviderWebDAV{}
-		if err := probe.Authorize(settings); err != nil {
+		clean := make(map[string]string, len(settings))
+		for k, v := range settings {
+			clean[k] = v
+		}
+		if err := core.NormalizeWebDAVConfig(clean); err != nil {
 			return err
 		}
-		if real := probe.Endpoint(); real != "" && real != settings["endpoint"] {
-			fixed := make(map[string]string, len(settings))
-			for k, v := range settings {
-				fixed[k] = v
-			}
-			fixed["endpoint"] = real
-			settings = fixed
-		}
+		settings = clean
 	}
 
 	if err := a.syncMgr.UpdateConfig(provider, settings); err != nil {
@@ -1953,8 +1949,7 @@ func (a *App) SetVaultPath(newDir string, moveData bool) error {
 	}
 
 	// Make sure the new directory exists (0700: vault dir must not be world-readable)
-	err := os.MkdirAll(newDir, 0700)
-	if err != nil {
+	if err := core.EnsurePrivateDir(newDir); err != nil {
 		return fmt.Errorf("failed to create directory: %v", err)
 	}
 
@@ -1970,6 +1965,7 @@ func (a *App) SetVaultPath(newDir string, moveData bool) error {
 		if err != nil {
 			return fmt.Errorf("failed to write to new location: %v", err)
 		}
+		_ = os.Chmod(newPath, 0600)
 
 		// If moveData is true, delete the old file
 		if moveData {
@@ -1984,8 +1980,7 @@ func (a *App) SetVaultPath(newDir string, moveData bool) error {
 	a.config.VaultPath = newPath
 	a.syncMgr.UpdateVaultPath(newPath)
 
-	err = core.SaveConfig(a.configPath, a.config)
-	return err
+	return core.SaveConfig(a.configPath, a.config)
 }
 
 // ---- 后台运行 / 服务模式 ----

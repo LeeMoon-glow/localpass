@@ -3,9 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -87,27 +85,8 @@ func updateDownloadDir() (string, error) {
 	return dir, nil
 }
 
-// launchInstaller 唤起安装程序的系统默认处理方式。
-//
+// launchInstaller 由平台专属文件实现（见 launch_installer_windows.go / _unix.go）。
 // 只「打开」，不静默安装：把是否安装、何时重启的决定权留给用户。
-func launchInstaller(path string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		// dmg 挂载后会弹出包含 .app 的窗口，用户拖进「应用程序」即完成
-		cmd = exec.Command("open", path)
-	case "windows":
-		// 空标题参数不能省：`start "路径"` 会把路径当成窗口标题
-		cmd = exec.Command("cmd", "/c", "start", "", path)
-	default:
-		// deb 需要 apt/dpkg 且通常要密码，这里只定位到文件让用户自己处理
-		cmd = exec.Command("xdg-open", filepath.Dir(path))
-	}
-	if err := cmd.Start(); err != nil {
-		return
-	}
-	go func() { _ = cmd.Wait() }()
-}
 
 // startUpdateCheck 启动后台自动检查（一次，延迟执行）。
 //

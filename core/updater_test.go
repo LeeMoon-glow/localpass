@@ -2,6 +2,8 @@ package core
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +16,10 @@ import (
 	"testing"
 	"time"
 )
+
+func allowTestHost(c *UpdateChecker, srv *httptest.Server) {
+	c.AllowedDownloadHosts = []string{strings.TrimPrefix(srv.URL, "http://")}
+}
 
 func TestIsNewerVersion(t *testing.T) {
 	cases := []struct {
@@ -240,6 +246,7 @@ func TestDownloadVerifiesChecksum(t *testing.T) {
 	srv, info := downloadServer(t, payload, false)
 	c := NewUpdateChecker("2.2.0")
 	c.BaseURL = srv.URL
+	allowTestHost(c, srv)
 	dir := t.TempDir()
 
 	// 明确按 darwin 选资产：CI 跑在 Linux 上，按 runtime.GOOS 会挑不到 dmg
@@ -263,6 +270,7 @@ func TestDownloadRejectsBadChecksum(t *testing.T) {
 	srv, info := downloadServer(t, []byte("fake dmg content"), true)
 	c := NewUpdateChecker("2.2.0")
 	c.BaseURL = srv.URL
+	allowTestHost(c, srv)
 	dir := t.TempDir()
 
 	if _, err := c.downloadFor(info, dir, "darwin"); err == nil {
@@ -326,6 +334,7 @@ func TestDownloadReportsProgress(t *testing.T) {
 	srv, info := downloadServer(t, payload, false)
 	c := NewUpdateChecker("2.2.0")
 	c.BaseURL = srv.URL
+	allowTestHost(c, srv)
 
 	var samples []int64
 	c.OnProgress = func(received, total int64) { samples = append(samples, received) }
@@ -372,4 +381,159 @@ func TestUpdateDownloadLive(t *testing.T) {
 		t.Fatal("应通过 SHA256SUMS 校验")
 	}
 	t.Logf("下载 %s（%.1f MB，已验证）", out.AssetName, float64(out.Size)/(1<<20))
+}
+
+// signedDownloadServer 提供可指定 SHA256SUMS 文本与签名的假 Release 资产服务。
+func signedDownloadServer(t *testing.T, body []byte, sumsText string, sig []byte) (*httptest.Server, UpdateInfo) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a.dmg":
+			_, _ = w.Write(body)
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			_, _ = w.Write(sig)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, UpdateInfo{
+		Current: "2.2.0",
+		Latest:  "2.2.1",
+		Assets: []UpdateAsset{
+			{Name: "LocalPass-2.2.1-universal.dmg", URL: srv.URL + "/a.dmg", Size: int64(len(body))},
+			{Name: "SHA256SUMS", URL: srv.URL + "/SHA256SUMS"},
+			{Name: "SHA256SUMS.sig", URL: srv.URL + "/SHA256SUMS.sig"},
+		},
+	}
+}
+
+func TestDownloadRejectsMissingChecksums(t *testing.T) {
+	body := []byte("unsigned dmg content")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/a.dmg" {
+			_, _ = w.Write(body)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	info := UpdateInfo{
+		Latest: "2.2.1",
+		Assets: []UpdateAsset{{Name: "LocalPass-2.2.1-universal.dmg", URL: srv.URL + "/a.dmg"}},
+	}
+	c := NewUpdateChecker("2.2.0")
+	allowTestHost(c, srv)
+	dir := t.TempDir()
+
+	if _, err := c.downloadFor(info, dir, "darwin"); err == nil {
+		t.Fatal("缺少 SHA256SUMS 时必须硬失败，不能再降级为无校验下载")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("拒绝下载后不应留下文件，实际 %d 个", len(entries))
+	}
+}
+
+func TestDownloadRejectsUntrustedHost(t *testing.T) {
+	body := []byte("fake dmg")
+	srv, info := downloadServer(t, body, false)
+	info.Assets[0].URL = "https://evil.example.org/a.dmg"
+	c := NewUpdateChecker("2.2.0")
+	allowTestHost(c, srv)
+
+	if _, err := c.downloadFor(info, t.TempDir(), "darwin"); err == nil ||
+		!strings.Contains(err.Error(), "可信主机") {
+		t.Fatalf("非白名单主机应被拒绝，实际 %v", err)
+	}
+}
+
+func TestDownloadSignatureTrustRoot(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("signed dmg content")
+	sum := sha256.Sum256(body)
+	sumsText := fmt.Sprintf("%s  LocalPass-2.2.1-universal.dmg\n", hex.EncodeToString(sum[:]))
+	sig := ed25519.Sign(priv, []byte(sumsText))
+
+	srv, info := signedDownloadServer(t, body, sumsText, sig)
+
+	// 正确公钥：验签通过，下载成功
+	c := NewUpdateChecker("2.2.0")
+	c.SigningPubKey = pub
+	allowTestHost(c, srv)
+	out, err := c.downloadFor(info, t.TempDir(), "darwin")
+	if err != nil {
+		t.Fatalf("有效签名应通过: %v", err)
+	}
+	if !out.Verified {
+		t.Error("应标记为已校验")
+	}
+
+	// 公钥不匹配：验签失败，且不落盘
+	dir := t.TempDir()
+	bad := NewUpdateChecker("2.2.0")
+	bad.SigningPubKey = otherPub
+	allowTestHost(bad, srv)
+	if _, err := bad.downloadFor(info, dir, "darwin"); err == nil ||
+		!strings.Contains(err.Error(), "签名验证失败") {
+		t.Fatalf("错误公钥应被拒绝，实际 %v", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("验签失败后不应留下文件，实际 %d 个", len(entries))
+	}
+
+	// 启用信任根但缺少签名文件：硬失败
+	noSig := info
+	noSig.Assets = info.Assets[:2]
+	if _, err := bad.downloadFor(noSig, dir, "darwin"); err == nil {
+		t.Fatal("启用签名公钥后缺少 SHA256SUMS.sig 必须硬失败")
+	}
+}
+
+func TestSafeAssetName(t *testing.T) {
+	for _, name := range []string{
+		"LocalPass-2.2.1-universal.dmg",
+		"LocalPass-2.2.1-windows-amd64-setup.exe",
+		"localpass_2.2.1_amd64.deb",
+	} {
+		if !safeAssetName(name) {
+			t.Errorf("合法资产名被拒绝: %q", name)
+		}
+	}
+	for _, name := range []string{
+		"", ".", "..", "../evil.exe", "a&calc.exe", "a|b.exe",
+		"a%COMSPEC%b.exe", "a(b).exe", "a^b.exe", "a b.exe",
+		strings.Repeat("a", 129) + ".exe",
+	} {
+		if safeAssetName(name) {
+			t.Errorf("危险资产名被放行: %q", name)
+		}
+	}
+}
+
+func TestDownloadRejectsUnsafeAssetName(t *testing.T) {
+	srv, info := downloadServer(t, []byte("fake dmg"), false)
+	info.Assets[0].Name = "LocalPass&calc.dmg"
+	c := NewUpdateChecker("2.2.0")
+	allowTestHost(c, srv)
+	dir := t.TempDir()
+
+	if _, err := c.downloadFor(info, dir, "darwin"); err == nil ||
+		!strings.Contains(err.Error(), "名称不合法") {
+		t.Fatalf("含 shell 元字符的资产名应被拒绝，实际 %v", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("拒绝后不应留下文件，实际 %d 个", len(entries))
+	}
 }

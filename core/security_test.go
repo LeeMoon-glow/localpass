@@ -23,6 +23,7 @@ func TestDenyRecordsRequesterDetail(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:61555"
 	req.Header.Set("Origin", "https://evil.example")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh) sneaky-probe/1.0")
+	req.Header.Set("X-Forwarded-For", "203.0.113.99")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
@@ -39,6 +40,36 @@ func TestDenyRecordsRequesterDetail(t *testing.T) {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("审计详情缺少 %q：%s", want, detail)
 		}
+	}
+	if strings.Contains(detail, "203.0.113.99") {
+		t.Fatalf("审计详情不应采信伪造的 X-Forwarded-For：%s", detail)
+	}
+}
+
+// X-Forwarded-For 由客户端任意伪造，审计来源只能取真实连接对端。
+func TestClientAddrIgnoresForwardedFor(t *testing.T) {
+	req := httptest.NewRequest("GET", "/api/passwords", nil)
+	req.RemoteAddr = "127.0.0.1:61555"
+	req.Header.Set("X-Forwarded-For", "203.0.113.7, 198.51.100.9")
+	req.Header.Set("X-Real-IP", "192.0.2.44")
+	if got := clientAddr(req); got != "127.0.0.1:61555" {
+		t.Fatalf("应只采信连接对端，实际 %q", got)
+	}
+	if got := clientAddr(nil); got != "" {
+		t.Fatalf("nil 请求应返回空串，实际 %q", got)
+	}
+}
+
+func TestAuthFailureDetailUsesRealAddrWhenXFFSpoofed(t *testing.T) {
+	req := httptest.NewRequest("GET", "/api/passwords?domain=a.com", nil)
+	req.RemoteAddr = "127.0.0.1:60123"
+	req.Header.Set("X-Forwarded-For", "203.0.113.99")
+	req.Header.Set("X-Real-IP", "192.0.2.44")
+	sum := newAuthFailure(req, "来源被拒", "缺失", time.Now().UnixMilli())
+	detail := sum.Detail()
+	if !strings.Contains(detail, "127.0.0.1:60123") ||
+		strings.Contains(detail, "203.0.113.99") || strings.Contains(detail, "192.0.2.44") {
+		t.Fatalf("审计来源应为真实连接地址且不含伪造代理头：%s", detail)
 	}
 }
 

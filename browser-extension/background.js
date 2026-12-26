@@ -6,6 +6,20 @@
 // 抓到的才只是密文。密钥由配对令牌派生，没有令牌就解不开。
 importScripts('chan.js');
 
+// /api/verify 签发的短时二次验证凭证（60 秒有效），仅保存在 service worker 内存中，
+// 不写入 storage、不进入网页上下文；Passkey 签名前必须持有它。
+let lastVerifyProof = "";
+
+async function ensureVerifyProof() {
+  if (lastVerifyProof) return lastVerifyProof;
+  const res = await lpFetch("/api/verify", { method: "POST" });
+  if (!res.ok) throw new Error("需要系统指纹/密码验证后才能使用通行密钥");
+  const data = await res.json();
+  lastVerifyProof = data && typeof data.proof === "string" ? data.proof : "";
+  if (!lastVerifyProof) throw new Error("桌面端未返回有效的二次验证凭证");
+  return lastVerifyProof;
+}
+
 // --- Crypto Utilities for Offline Storage ---
 async function getOrCreateKey() {
   const result = await chrome.storage.local.get("offline_sync_key");
@@ -349,7 +363,24 @@ function handleMessage(request, sender, sendResponse) {
     return true;
   }
 
+  // 二次校验：只有来自 rpId 所属站点的请求才能创建/使用 Passkey。
+  // content_script 已做一次校验，这里用 sender.origin 兜底，避免消息在扩展内部被伪造。
+  function validWebAuthnSender(sender, payload) {
+    if (!sender || !payload || typeof payload.rpId !== 'string' || !payload.rpId) return false;
+    try {
+      const host = new URL(sender.origin || '').hostname.toLowerCase();
+      const rp = payload.rpId.toLowerCase();
+      return !!host && (host === rp || host.endsWith('.' + rp));
+    } catch (e) {
+      return false;
+    }
+  }
+
   if (request.type === "WEBAUTHN_CREATE") {
+    if (!validWebAuthnSender(sender, request.payload)) {
+      sendResponse({ success: false, error: "Invalid WebAuthn origin" });
+      return true;
+    }
     lpFetch("/api/webauthn/create", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -366,18 +397,28 @@ function handleMessage(request, sender, sendResponse) {
   }
 
   if (request.type === "WEBAUTHN_GET") {
-    lpFetch("/api/webauthn/get", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request.payload)
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (data.error) throw new Error(data.error);
+    if (!validWebAuthnSender(sender, request.payload)) {
+      sendResponse({ success: false, error: "Invalid WebAuthn origin" });
+      return true;
+    }
+    (async () => {
+      try {
+        const verifyProof = await ensureVerifyProof();
+        const body = JSON.stringify(Object.assign({}, request.payload, { verifyProof }));
+        const res = await lpFetch("/api/webauthn/get", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || "通行密钥签名失败");
         sendResponse({ success: true, data: data });
-      })
-      .catch(err => sendResponse({ success: false, error: err.message }));
-      
+      } catch (err) {
+        // 凭证过期或被拒时清空缓存，下次操作重新触发验证
+        if (/二次验证|验证凭证/.test(String(err && err.message || ""))) lastVerifyProof = "";
+        sendResponse({ success: false, error: String(err && err.message || err) });
+      }
+    })();
     return true;
   }
 
@@ -397,9 +438,12 @@ function handleMessage(request, sender, sendResponse) {
         if (!res.ok) throw new Error("Verification failed");
         return res.json();
       })
-      .then(data => sendResponse({ success: true }))
+      .then(data => {
+        lastVerifyProof = data && typeof data.proof === "string" ? data.proof : "";
+        sendResponse({ success: true, proof: lastVerifyProof });
+      })
       .catch(err => sendResponse({ success: false, error: err.message }));
-      
+
     return true;
   }
 }

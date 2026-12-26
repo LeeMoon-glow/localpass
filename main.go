@@ -21,7 +21,7 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-const appVersion = "2.3.0"
+const appVersion = "2.3.1"
 
 // cliArgs 是自实现的命令行解析结果。
 //

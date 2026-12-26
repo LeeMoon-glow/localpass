@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // DefaultAddr 本地服务的默认监听地址。浏览器扩展把该地址写死在
@@ -418,51 +421,42 @@ func (s *LocalServer) handleGetPasswords(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// publicSuffixes 常见公共后缀（含单段与常见多段）。
+// isPublicSuffix 基于 Mozilla PSL（含 ICANN 与私有段）判断 host 是否为公共后缀。
 //
-// domain 参数落在这些值上时必须拒绝：否则 ?domain=com / ?domain=co.uk 一次就能把
-// 该后缀下的所有条目列出来 —— 等于绕过了「按站点查询」这道限制。
-var publicSuffixes = map[string]bool{
-	"com": true, "net": true, "org": true, "edu": true, "gov": true, "mil": true, "int": true,
-	"io": true, "co": true, "me": true, "tv": true, "cc": true, "info": true, "biz": true,
-	"dev": true, "app": true, "xyz": true, "top": true, "site": true, "online": true,
-	"shop": true, "store": true, "cloud": true, "ai": true,
-	"cn": true, "uk": true, "jp": true, "de": true, "fr": true, "ru": true, "br": true,
-	"in": true, "au": true, "ca": true, "us": true, "ch": true, "it": true, "nl": true,
-	"se": true, "no": true, "es": true, "pl": true, "be": true, "at": true, "dk": true,
-	"fi": true, "cz": true, "pt": true, "gr": true, "hu": true, "ie": true, "il": true,
-	"kr": true, "mx": true, "nz": true, "sg": true, "tw": true, "hk": true, "mo": true,
-	"za": true, "ar": true, "cl": true, "id": true, "th": true, "vn": true, "my": true,
-	"ph": true, "tr": true, "ua": true, "ro": true, "sk": true, "si": true, "hr": true,
-	"bg": true, "lt": true, "lv": true, "ee": true, "is": true, "lu": true, "mt": true, "cy": true,
-	"co.uk": true, "org.uk": true, "ac.uk": true, "gov.uk": true,
-	"com.cn": true, "net.cn": true, "org.cn": true, "gov.cn": true, "edu.cn": true,
-	"co.jp": true, "ne.jp": true, "or.jp": true,
-	"com.au": true, "net.au": true, "org.au": true,
-	"co.nz": true, "com.br": true, "com.tw": true, "com.hk": true,
-	"co.kr": true, "co.in": true, "co.za": true, "com.sg": true, "com.mx": true,
-}
-
+// 公共后缀（com / co.uk / github.io / pages.dev / s3.amazonaws.com 等）不是可用的
+// 站点标识：?domain=github.io 一旦放行，就能一次列出该后缀下所有托管站点的凭据。
+// 改用 golang.org/x/net/publicsuffix 内嵌的完整 PSL，不再依赖手写黑名单。
 func isPublicSuffix(host string) bool {
-	if host == "" {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if host == "" || !strings.Contains(host, ".") {
 		return true
 	}
-	// 单段（com / io / cn …）不是可用的站点标识。
-	if !strings.Contains(host, ".") {
-		return true
-	}
-	return publicSuffixes[host]
+	ps, _ := publicsuffix.PublicSuffix(host)
+	return ps == host
 }
 
-// hostMatches 判断页面域名与条目网址是否属于同一站点：主机相同，或一方是另一方的子域。
+// hostMatches 判断页面域名与条目网址是否属于同一可注册域（eTLD+1）内的同站主机。
 //
-// 以前用 strings.Contains 直接比子串，"evil-example.com" 也能匹配到 "example.com"
-// 的条目 —— 钓鱼站只要把域名起得像一点，就能让扩展把别人的密码列出来。
-// 现在只做域名边界匹配（"." 分隔），并拒绝公共后缀当查询条件。
+// 边界：
+//  1. 双方必须同属一个可注册域，杜绝 github.io / co.uk 等公共后缀下兄弟站点互串；
+//  2. 公共后缀本身一律不能作为查询条件或条目主机；
+//  3. 只做域名边界匹配（"." 分隔），不接受子串包含，防钓鱼站仿冒；
+//  4. IP 字面量只做精确匹配，不做父子域推导。
 func hostMatches(pageHost, rawURL string) bool {
-	d := NormalizeHost(pageHost)
-	h := NormalizeHost(rawURL)
-	if d == "" || h == "" || isPublicSuffix(d) || isPublicSuffix(h) {
+	d := strings.ToLower(strings.TrimSuffix(NormalizeHost(pageHost), "."))
+	h := strings.ToLower(strings.TrimSuffix(NormalizeHost(rawURL), "."))
+	if d == "" || h == "" || strings.ContainsAny(d+h, " :/@\\?#") {
+		return false
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return d == h
+	}
+	if isPublicSuffix(d) || isPublicSuffix(h) {
+		return false
+	}
+	siteD, errD := publicsuffix.EffectiveTLDPlusOne(d)
+	siteH, errH := publicsuffix.EffectiveTLDPlusOne(h)
+	if errD != nil || errH != nil || siteD != siteH {
 		return false
 	}
 	return h == d || strings.HasSuffix(h, "."+d) || strings.HasSuffix(d, "."+h)
@@ -507,6 +501,15 @@ func (s *LocalServer) handleWebAuthnCreate(w http.ResponseWriter, r *http.Reques
 
 	var req WebAuthnCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	req.RPID = normalizeWebAuthnRPID(req.RPID)
+	req.Origin = strings.TrimSpace(req.Origin)
+	if err := validateWebAuthnOrigin(req.RPID, req.Origin, req.Challenge); err != nil {
+		if s.AuditManager != nil {
+			s.AuditManager.LogEvent("AUTH", "Passkey Create", req.RPID, "FAILED", err.Error())
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -557,6 +560,25 @@ func (s *LocalServer) handleWebAuthnGet(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	req.RPID = normalizeWebAuthnRPID(req.RPID)
+	req.Origin = strings.TrimSpace(req.Origin)
+	if err := validateWebAuthnOrigin(req.RPID, req.Origin, req.Challenge); err != nil {
+		if s.AuditManager != nil {
+			s.AuditManager.LogEvent("AUTH", "Passkey Sign-in", req.RPID, "FAILED", err.Error())
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// 通行密钥签名是不可逆的敏感操作：必须在生物识别/主密码验证后短时间内执行。
+	if !s.validVerifyProof(req.VerifyProof) {
+		if s.AuditManager != nil {
+			s.AuditManager.LogEvent("AUTH", "Passkey Sign-in", req.RPID, "FAILED", "缺少有效二次验证凭证")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]string{"error": "需要二次验证后才能使用通行密钥签名"})
+		return
+	}
 
 	passwords, err := s.GetPasswordsFunc()
 	if err != nil {
@@ -567,7 +589,7 @@ func (s *LocalServer) handleWebAuthnGet(w http.ResponseWriter, r *http.Request) 
 	// Find a passkey for this RP
 	var targetPasskey *PasskeyData
 	for _, p := range passwords {
-		if p.Passkey != nil && p.Passkey.RPID == req.RPID {
+		if p.Passkey != nil && normalizeWebAuthnRPID(p.Passkey.RPID) == req.RPID {
 			// If CredentialID is provided, match exactly
 			if req.CredentialID != "" {
 				if p.Passkey.CredentialID == req.CredentialID {
@@ -620,7 +642,10 @@ func (s *LocalServer) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]bool{"success": true})
+	json.NewEncoder(w).Encode(map[string]any{
+		"success": true,
+		"proof":   s.issueVerifyProof(),
+	})
 
 	if s.AuditManager != nil {
 		s.AuditManager.LogEvent("AUTH", "Biometric Verify", "Autofill", "SUCCESS", "")

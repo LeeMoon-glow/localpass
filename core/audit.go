@@ -50,7 +50,7 @@ func (m *AuditManager) saveLogs() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.logFile, data, 0644)
+	return writePrivateFile(m.logFile, data)
 }
 
 func (m *AuditManager) LogEvent(eventType, action, target, status, reason string) {

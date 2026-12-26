@@ -397,3 +397,63 @@ func TestWebDAV409MeansNotFound(t *testing.T) {
 		t.Fatalf("文件未写到预期位置: %q", got)
 	}
 }
+
+func TestNormalizeWebDAVConfigStripsEmbeddedCredentials(t *testing.T) {
+	settings := map[string]string{
+		"endpoint": "https://alice@example.com:super-secret@dav.example.com/dav/",
+	}
+	if err := NormalizeWebDAVConfig(settings); err != nil {
+		t.Fatalf("应能从 URL 提取凭据: %v", err)
+	}
+	if strings.Contains(settings["endpoint"], "super-secret") || strings.Contains(settings["endpoint"], "alice@example.com:") {
+		t.Fatalf("endpoint 仍残留内嵌凭据: %q", settings["endpoint"])
+	}
+	if settings["endpoint"] != "https://dav.example.com/dav/" {
+		t.Fatalf("规范化后的 endpoint 不对: %q", settings["endpoint"])
+	}
+	if settings["username"] != "alice@example.com" || settings["password"] != "super-secret" {
+		t.Fatalf("凭据未提取到独立字段: %+v", settings)
+	}
+
+	// 显式提供的独立凭据优先于 URL 中的凭据
+	settings2 := map[string]string{
+		"endpoint": "https://old:oldpass@dav.example.com/dav/",
+		"username": "new",
+		"password": "newpass",
+	}
+	if err := NormalizeWebDAVConfig(settings2); err != nil {
+		t.Fatal(err)
+	}
+	if settings2["endpoint"] != "https://dav.example.com/dav/" || settings2["username"] != "new" || settings2["password"] != "newpass" {
+		t.Fatalf("独立凭据应优先且 URL 应被剥离: %+v", settings2)
+	}
+
+	// 无效地址的错误信息不得回显密码
+	err := NormalizeWebDAVConfig(map[string]string{
+		"endpoint": "https://u:s3cr3t@",
+	})
+	if err == nil || strings.Contains(err.Error(), "s3cr3t") {
+		t.Fatalf("错误回显可能泄露凭据: %v", err)
+	}
+}
+
+func TestAuthorizeStripsCredentialsFromEndpoint(t *testing.T) {
+	f := newFakeWebDAV("user@example.com", "app-pass")
+	defer f.Close()
+
+	// 把 http://127.0.0.1:port 改成带 user:pass@ 的形式
+	withUser := strings.Replace(f.URL(), "http://", "http://user@example.com:app-pass@", 1)
+	p := &ProviderWebDAV{}
+	if err := p.Authorize(map[string]string{"endpoint": withUser}); err != nil {
+		t.Fatalf("Authorize 失败: %v", err)
+	}
+	if strings.Contains(p.Endpoint(), "app-pass") || p.Endpoint() != f.URL() {
+		t.Fatalf("端点应剥离凭据并等于 %q，实际 %q", f.URL(), p.Endpoint())
+	}
+	if p.username != "user@example.com" || p.password != "app-pass" {
+		t.Fatalf("凭据未正确提取: %q / %q", p.username, p.password)
+	}
+	if _, err := p.GetUserInfo(); err != nil {
+		t.Fatalf("使用提取凭据应能正常访问: %v", err)
+	}
+}

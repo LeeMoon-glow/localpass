@@ -309,6 +309,23 @@ jobs:
           find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs -r sha256sum > "${GITHUB_WORKSPACE}/SHA256SUMS"
           cat "${GITHUB_WORKSPACE}/SHA256SUMS"
 
+      # 配置 UPDATE_SIGNING_KEY（Ed25519 PKCS#8 PEM 私钥）后，SHA256SUMS.sig 会随
+      # release/* 一起上传；客户端把对应公钥写入 core/updater.go 的 updateSigningPubKeyHex
+      # 即启用签名信任根，不再单纯依赖 GitHub 资产列表。
+      - name: 签名 SHA256SUMS（信任根）
+        if: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > /tmp/lp_update.key
+          chmod 600 /tmp/lp_update.key
+          openssl pkey -in /tmp/lp_update.key -pubout -out /tmp/lp_update.pub
+          openssl pkeyutl -sign -inkey /tmp/lp_update.key -rawin -in SHA256SUMS -out SHA256SUMS.sig
+          openssl pkeyutl -verify -pubin -inkey /tmp/lp_update.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+          cp SHA256SUMS.sig release/
+          shred -u /tmp/lp_update.key /tmp/lp_update.pub
+
       - name: 创建 Release
         uses: softprops/action-gh-release@v2
         with:

@@ -7,11 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,6 +70,10 @@ func NewFaviconStore(dir string) *FaviconStore {
 		dir: dir,
 		client: &http.Client{
 			Timeout: 6 * time.Second,
+			Transport: &http.Transport{
+				// 每一跳（含重定向）都在拨号前解析并校验目标 IP，防止 DNS rebinding 与内网 SSRF。
+				DialContext: faviconSafeDial,
+			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 4 {
 					return http.ErrUseLastResponse
@@ -230,6 +237,10 @@ func (s *FaviconStore) discover(ctx context.Context, base *url.URL) (string, boo
 		}
 		abs, err := base.Parse(href)
 		if err != nil || (abs.Scheme != "http" && abs.Scheme != "https") {
+			continue
+		}
+		// 只取同站（或父子域）图标，避免把用户的域名泄露给第三方主机
+		if !sameSiteHost(base.Hostname(), abs.Hostname()) {
 			continue
 		}
 
@@ -470,7 +481,7 @@ func parseAttrs(tag []byte) map[string]string {
 }
 
 // parseSiteURL 允许 "github.com"、"https://github.com/login" 这类输入。
-// 返回主机名（缓存键）与站点根地址。
+// 返回主机名（缓存键）与站点根地址；IP 字面量一律拒绝，不给内网地址任何入口。
 func parseSiteURL(raw string) (string, *url.URL, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -487,9 +498,96 @@ func parseSiteURL(raw string) (string, *url.URL, bool) {
 		return "", nil, false
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "" || !strings.Contains(host, ".") {
+	if host == "" || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
 		return "", nil, false
 	}
 	base := &url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}
 	return host, base, true
+}
+
+// sameSiteHost 判断两个主机名是否属于同一站点（精确相等或父子域）。
+func sameSiteHost(a, b string) bool {
+	a = strings.ToLower(strings.TrimSuffix(a, "."))
+	b = strings.ToLower(strings.TrimSuffix(b, "."))
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a)
+}
+
+// isPublicIP 只放行全局可路由的公网地址，拒绝回环、私有段、链路本地、
+// CGNAT、保留段与文档示例段。
+func isPublicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || !ip.IsGlobalUnicast() {
+		return false
+	}
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	if ip.Is4() {
+		a := ip.As4()
+		// 100.64.0.0/10 CGNAT
+		if a[0] == 100 && a[1] >= 64 && a[1] <= 127 {
+			return false
+		}
+		// 192.0.0.0/24、198.18.0.0/15、198.51.100.0/24、203.0.113.0/24、240.0.0.0/4
+		if a[0] == 192 && a[1] == 0 && a[2] == 0 {
+			return false
+		}
+		if a[0] == 198 && (a[1] == 18 || a[1] == 19) {
+			return false
+		}
+		if (a[0] == 198 && a[1] == 51 && a[2] == 100) || (a[0] == 203 && a[1] == 0 && a[2] == 113) {
+			return false
+		}
+		if a[0] >= 240 {
+			return false
+		}
+	} else {
+		a := ip.As16()
+		// 2001:db8::/32 文档段
+		if a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0d && a[3] == 0xb8 {
+			return false
+		}
+	}
+	return true
+}
+
+// faviconSafeDial 在拨号前解析域名并逐个校验 IP，只连已校验的公网地址。
+// 直接拨 IP 而非把主机名交回 Dialer，可避免解析与连接之间被 DNS rebinding 替换。
+func faviconSafeDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !isPublicIP(ip) {
+			return nil, fmt.Errorf("favicon: blocked non-public address %q", host)
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var dialer net.Dialer
+	var lastErr error
+	for _, candidate := range ips {
+		ip, ok := netip.AddrFromSlice(candidate.IP)
+		if !ok || !isPublicIP(ip) {
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("favicon: no public IP for %q", host)
 }

@@ -108,6 +108,19 @@ function showToast(message, duration = 3000) {
   }
 }
 
+// 确认弹窗正文只允许极少数排版标签，其余一律按纯文本转义。
+// 页面主世界可通过 postMessage 影响部分弹窗文案，不能把任意 HTML 放进 Shadow DOM。
+function safeDialogDesc(desc) {
+  return String(desc == null ? '' : desc)
+    .split(/(<br\s*\/?>|<b>|<\/b>)/gi)
+    .map((part) => {
+      const t = part.toLowerCase();
+      if (t === '<br>' || t === '<br/>' || t === '<br />' || t === '<b>' || t === '</b>') return part;
+      return escapeHtml(part);
+    })
+    .join('');
+}
+
 function showConfirmDialog(title, desc, onAllow, onDeny, opts = {}) {
   // 同一个弹窗被通行密钥流程复用（创建/使用 Passkey），按钮文案必须跟着场景走。
   // 之前写死「不保存 / 保存」，点在 Passkey 确认框上就像要保存密码，语义完全错位。
@@ -135,14 +148,14 @@ function showConfirmDialog(title, desc, onAllow, onDeny, opts = {}) {
 
   dialog.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 16px;background:rgba(255,255,255,0.03);border-bottom:1px solid rgba(255,255,255,0.08);">
-      <div style="font-weight:600;font-size:14px;color:#e2e8f0;">🛡️ ${title}</div>
+      <div style="font-weight:600;font-size:14px;color:#e2e8f0;">🛡️ ${escapeHtml(title)}</div>
       <span id="lp-countdown" style="margin-left:auto;margin-right:6px;font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums;"></span>
       <button id="lp-x" title="稍后再说" aria-label="关闭" style="width:24px;height:24px;line-height:1;display:flex;align-items:center;justify-content:center;border:none;border-radius:6px;background:transparent;color:#94a3b8;font-size:16px;cursor:pointer;">×</button>
     </div>
-    <div style="font-size:13px;color:#cbd5e1;line-height:1.6;padding:16px;">${desc}</div>
+    <div style="font-size:13px;color:#cbd5e1;line-height:1.6;padding:16px;">${safeDialogDesc(desc)}</div>
     <div style="display:flex;gap:10px;justify-content:flex-end;padding:12px 16px;border-top:1px solid rgba(255,255,255,0.08);background:rgba(0,0,0,0.12);">
-      <button id="lp-deny" style="padding:8px 14px;border-radius:8px;border:none;background:rgba(255,255,255,0.1);color:white;cursor:pointer;font-size:13px;">${cancelLabel}</button>
-      <button id="lp-allow" style="padding:8px 18px;border-radius:8px;border:none;background:#10b981;color:white;cursor:pointer;font-weight:600;font-size:13px;">${confirmLabel}</button>
+      <button id="lp-deny" style="padding:8px 14px;border-radius:8px;border:none;background:rgba(255,255,255,0.1);color:white;cursor:pointer;font-size:13px;">${escapeHtml(cancelLabel)}</button>
+      <button id="lp-allow" style="padding:8px 18px;border-radius:8px;border:none;background:#10b981;color:white;cursor:pointer;font-weight:600;font-size:13px;">${escapeHtml(confirmLabel)}</button>
     </div>
   `;
 
@@ -236,7 +249,7 @@ function showPasskeySelector(passkeys, onSelect, onCancel) {
   
   let listHtml = passkeys.map((p, i) => `
     <div class="lp-pk-item" data-idx="${i}" style="padding: 12px 16px; cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.05); transition: background 0.2s;">
-      <div style="font-size: 14px; font-weight: 500;">${p.username || '无账号名'}</div>
+      <div style="font-size: 14px; font-weight: 500;">${escapeHtml(p.username) || '无账号名'}</div>
       <div style="font-size: 12px; color: #10b981; margin-top: 2px;">Passkey</div>
     </div>
   `).join('');
@@ -282,8 +295,22 @@ script.src = chrome.runtime.getURL('webauthn_inject.js');
 script.onload = function() { this.remove(); };
 (document.head || document.documentElement).appendChild(script);
 
+// 页面主世界伪造的 postMessage 不得借扩展特权读写密码库或 WebAuthn 凭据。
+// WebAuthn 规范中 rpId 必须是当前页面主机名或其父域，origin 也须与当前页面一致。
+function isValidWebAuthnPayload(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (typeof payload.rpId !== 'string' || !payload.rpId) return false;
+  const host = window.location.hostname.toLowerCase();
+  const rp = payload.rpId.toLowerCase();
+  if (host !== rp && !host.endsWith('.' + rp)) return false;
+  if (payload.origin !== undefined && payload.origin !== window.location.origin) return false;
+  return true;
+}
+
 window.addEventListener("message", (event) => {
-  if (event.source !== window || !event.data || !event.data.type) return;
+  if (event.source !== window || event.origin !== window.location.origin || !event.data || !event.data.type) return;
+  if (event.data.type !== "LP_WEBAUTHN_CREATE_REQ" && event.data.type !== "LP_WEBAUTHN_GET_REQ") return;
+  if (!isValidWebAuthnPayload(event.data.payload)) return;
 
   // 扩展被关闭时，Passkey 请求一律回退给系统处理
   if (!extensionEnabled) {
@@ -335,7 +362,7 @@ window.addEventListener("message", (event) => {
         if (passkeys.length === 0) {
           // fallback asking if they want to proceed (maybe hardware key?)
           showConfirmDialog("使用通行密钥登录", `LocalPass 未找到该网站的 Passkey。是否转交系统处理？`,
-            () => executeWebAuthnGet(event, null),
+            () => executeWebAuthnGet(event, null, false),
             () => window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*"),
             {
               confirmLabel: "转交系统",
@@ -369,24 +396,42 @@ window.addEventListener("message", (event) => {
   }
 });
 
-function executeWebAuthnGet(event, selectedPasskey) {
+function executeWebAuthnGet(event, selectedPasskey, needsVerify = true) {
   const payload = event.data.payload;
   if (selectedPasskey && selectedPasskey.passkey && selectedPasskey.passkey.credentialId) {
     payload.credentialId = selectedPasskey.passkey.credentialId;
   }
-  
-  chrome.runtime.sendMessage({ type: "WEBAUTHN_GET", payload: payload }, (response) => {
-    let errMsg = response.success ? null : (response.error || "Failed to authenticate passkey");
-    if (errMsg && (errMsg.includes("Failed to fetch") || errMsg.includes("vault is locked"))) {
-      errMsg = "Fallback";
-      alert("LocalPass 桌面端似乎未启动或已被锁定。验证请求将转交系统处理。");
+
+  const sendGet = () => {
+    chrome.runtime.sendMessage({ type: "WEBAUTHN_GET", payload: payload }, (response) => {
+      let errMsg = response.success ? null : (response.error || "Failed to authenticate passkey");
+      if (errMsg && (errMsg.includes("Failed to fetch") || errMsg.includes("vault is locked"))) {
+        errMsg = "Fallback";
+        alert("LocalPass 桌面端似乎未启动或已被锁定。验证请求将转交系统处理。");
+      }
+      window.postMessage({
+        type: "LP_WEBAUTHN_GET_RES",
+        reqId: event.data.reqId,
+        data: response.success ? response.data : null,
+        error: errMsg
+      }, "*");
+    });
+  };
+
+  // 使用已有 Passkey 签名属于敏感操作，先做系统指纹/主密码二次验证（服务端强制校验凭证）
+  if (!needsVerify) {
+    sendGet();
+    return;
+  }
+  showToast("⌛ 等待系统指纹/密码验证...", -1);
+  chrome.runtime.sendMessage({ type: "VERIFY_AUTH" }, (res) => {
+    const h = getToastHost();
+    if (h && h.shadowRoot) h.shadowRoot.innerHTML = '';
+    if (!res || !res.success) {
+      window.postMessage({ type: "LP_WEBAUTHN_GET_RES", reqId: event.data.reqId, error: "User cancelled" }, "*");
+      return;
     }
-    window.postMessage({
-      type: "LP_WEBAUTHN_GET_RES",
-      reqId: event.data.reqId,
-      data: response.success ? response.data : null,
-      error: errMsg
-    }, "*");
+    sendGet();
   });
 }
 
@@ -525,15 +570,15 @@ function showMenu(inputEl, credentials) {
   
   const header = document.createElement('div');
   header.className = 'lp-header';
-  header.innerHTML = `🛡️ 发现 ${credentials.length} 个账号`;
+  header.textContent = `🛡️ 发现 ${credentials.length} 个账号`;
   menu.appendChild(header);
   
   credentials.forEach(cred => {
     const item = document.createElement('div');
     item.className = 'lp-item';
     item.innerHTML = `
-      <div class="lp-title">${cred.title || domain}</div>
-      <div class="lp-username">${cred.username || '无账号名'}</div>
+      <div class="lp-title">${escapeHtml(cred.title) || escapeHtml(domain)}</div>
+      <div class="lp-username">${escapeHtml(cred.username) || '无账号名'}</div>
     `;
     item.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -993,8 +1038,8 @@ function offerSave(cred) {
       showConfirmDialog(
         isUpdate ? "更新密码" : "保存密码",
         isUpdate
-          ? `该账号已存在，是否用本次输入的密码更新？<br/>账号: <b>${escapeHtml(cred.username) || '无账号名'}</b><br/>站点: <b>${escapeHtml(domain)}</b>`
-          : `LocalPass 是否保存此账号？<br/>账号: <b>${escapeHtml(cred.username) || '无账号名'}</b><br/>站点: <b>${escapeHtml(domain)}</b>`,
+          ? `该账号已存在，是否用本次输入的密码更新？<br/>账号: <b>${cred.username || '无账号名'}</b><br/>站点: <b>${domain}</b>`
+          : `LocalPass 是否保存此账号？<br/>账号: <b>${cred.username || '无账号名'}</b><br/>站点: <b>${domain}</b>`,
         () => saveCredential(cred, hash),
         () => {
           clearPending();

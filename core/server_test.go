@@ -30,10 +30,92 @@ func TestHostMatches(t *testing.T) {
 		{"com", "https://example.com", false},
 		{"co.uk", "https://example.co.uk", false},
 		{"io", "https://x.io", false},
+		// 旧手写黑名单遗漏的托管平台 / 国家二级后缀 / PSL 私有段
+		{"github.io", "https://alice.github.io", false},
+		{"pages.dev", "https://x.pages.dev", false},
+		{"vercel.app", "https://x.vercel.app", false},
+		{"netlify.app", "https://x.netlify.app", false},
+		{"appspot.com", "https://x.appspot.com", false},
+		{"s3.amazonaws.com", "https://mybucket.s3.amazonaws.com", false},
+		{"com.hk", "https://example.com.hk", false},
+		{"co.id", "https://example.co.id", false},
+		{"com.br", "https://example.com.br", false},
+		// 同一可注册域内的子域仍可正常匹配；不同注册域不得互串
+		{"alice.github.io", "https://foo.alice.github.io", true},
+		{"alice.github.io", "https://bob.github.io", false},
+		{"example.co.uk", "https://shop.example.co.uk", true},
+		{"a.example.co.uk", "https://b.example.co.uk", false},
+		// IP 字面量仅精确匹配
+		{"127.0.0.1", "http://127.0.0.1:8080", true},
+		{"127.0.0.1", "http://1.127.0.0.1", false},
+		{"127.0.0.1", "https://example.com", false},
+		// 畸形输入
+		{"example.com.", "https://example.com", true},
+		{"", "", false},
 	}
 	for _, c := range cases {
 		if got := hostMatches(c.domain, c.url); got != c.want {
 			t.Errorf("hostMatches(%q, %q) = %v, want %v", c.domain, c.url, got, c.want)
+		}
+	}
+}
+
+// isPublicSuffix 必须覆盖完整 PSL，而不只是常见几个后缀。
+func TestIsPublicSuffix(t *testing.T) {
+	for _, host := range []string{
+		"", "com", "co.uk", "github.io", "pages.dev", "vercel.app", "web.app",
+		"herokuapp.com", "azurewebsites.net", "cloudfront.net", "appspot.com",
+		"s3.amazonaws.com", "com.hk", "co.id", "com.cn", "blogspot.com", "github.io.",
+		"xn--fiqs8s", // .中国 的 punycode 顶级域
+	} {
+		if !isPublicSuffix(host) {
+			t.Errorf("isPublicSuffix(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{
+		"example.com", "alice.github.io", "example.co.uk", "foo.pages.dev",
+		"mybucket.s3.amazonaws.com", "example.xn--fiqs8s",
+	} {
+		if isPublicSuffix(host) {
+			t.Errorf("isPublicSuffix(%q) = true, want false", host)
+		}
+	}
+}
+
+// 公共后缀查询在 HTTP 层必须拿不到任何条目，避免一次拖走整个托管后缀下的凭据。
+func TestGetPasswordsRejectsPublicSuffixQuery(t *testing.T) {
+	s := newTestServer([]PasswordItem{
+		{ID: "1", URL: "https://alice.github.io", Password: "pw1"},
+		{ID: "2", URL: "https://bob.github.io", Password: "pw2"},
+		{ID: "3", URL: "https://foo.alice.github.io", Password: "pw3"},
+	})
+	for _, q := range []string{"github.io", "io", "com"} {
+		rec := httptest.NewRecorder()
+		s.handleGetPasswords(rec, httptest.NewRequest("GET", "/api/passwords?domain="+q, nil))
+		if rec.Code != 200 {
+			t.Fatalf("domain=%s 应返回 200，实际 %d", q, rec.Code)
+		}
+		var got []PasswordItem
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("解析响应失败: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("公共后缀 %q 不应返回任何条目，实际 %d 条", q, len(got))
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	s.handleGetPasswords(rec, httptest.NewRequest("GET", "/api/passwords?domain=alice.github.io", nil))
+	var got []PasswordItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("alice.github.io 应只命中自身与其子域（2 条），实际 %d 条", len(got))
+	}
+	for _, it := range got {
+		if it.ID == "2" {
+			t.Fatal("兄弟站点 bob.github.io 不应被返回")
 		}
 	}
 }

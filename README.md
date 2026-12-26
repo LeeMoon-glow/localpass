@@ -15,7 +15,7 @@ Every credential is encrypted with **Argon2id (128 MiB) + AES-256-GCM** and stay
 [![ci](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/ci.yml)
 [![release](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml/badge.svg)](https://github.com/LeeMoon-glow/localpass/actions/workflows/release.yml)
 
-Version: **2.3.0**
+Version: **2.3.1**
 
 ---
 
@@ -132,10 +132,10 @@ wails build
 ./scripts/package-linux.sh                 # build + deb inside an ubuntu 22.04 container
 
 # Version consistency check (main.go ↔ extension manifest ↔ tag)
-./scripts/check-version.sh v2.3.0
+./scripts/check-version.sh v2.3.1
 ```
 
-Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.md). There are two pipelines: `ci.yml` checks formatting, tests, version consistency and build smoke tests on `main` and pull requests; `release.yml` runs on a tag and produces installers for the three platforms plus the extension zip and `SHA256SUMS`, then creates the Release and attaches the assets (`git tag v2.3.0 && git push origin v2.3.0`).
+Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.md). There are two pipelines: `ci.yml` checks formatting, tests, version consistency and build smoke tests on `main` and pull requests; `release.yml` runs on a tag and produces installers for the three platforms plus the extension zip and `SHA256SUMS`, then creates the Release and attaches the assets (`git tag v2.3.1 && git push origin v2.3.1`).
 
 ---
 
@@ -154,7 +154,7 @@ Signing, notarization and CI details live in [docs/PACKAGING.md](docs/PACKAGING.
 2. `chrome://extensions` → enable “Developer mode” → “Load unpacked” → pick that folder
 3. Back in the app, click **Copy to clipboard** (the full token only leaves through here; the UI shows `first4…last4`)
 4. Open the extension popup → paste the token → save
-5. Make sure the version on the `chrome://extensions` card matches the desktop app (currently `2.3.0`); if not, you loaded an old copy — reload it or remove the extra copy
+5. Make sure the version on the `chrome://extensions` card matches the desktop app (currently `2.3.1`); if not, you loaded an old copy — reload it or remove the extra copy
 
 > The clipboard is cleared 60 seconds later (only if it still holds the token). Regenerating the token invalidates the old one immediately and the extension must be re-paired.
 
