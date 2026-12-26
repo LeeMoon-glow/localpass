@@ -251,6 +251,9 @@ jobs:
     if: always() && startsWith(github.ref, 'refs/tags/') && needs.guard.result == 'success' && needs.test.result == 'success'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
+    # step 级 if 不能直接引用 secrets 上下文，先在 job 级注入 env 再判断
+    env:
+      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
     steps:
       # 全量历史 + tag：下面要用 git describe 找上一个 tag 拼 compare 链接
       - uses: actions/checkout@v4
@@ -313,9 +316,7 @@ jobs:
       # release/* 一起上传；客户端把对应公钥写入 core/updater.go 的 updateSigningPubKeyHex
       # 即启用签名信任根，不再单纯依赖 GitHub 资产列表。
       - name: 签名 SHA256SUMS（信任根）
-        if: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        if: env.UPDATE_SIGNING_KEY != ''
         run: |
           set -euo pipefail
           printf '%s\n' "$UPDATE_SIGNING_KEY" > /tmp/lp_update.key
